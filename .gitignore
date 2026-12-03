@@ -1,0 +1,6 @@
+.cpcache/
+.jolt/
+.nrepl-port
+target/
+*.log
+.DS_Store

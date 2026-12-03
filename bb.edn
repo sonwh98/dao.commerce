@@ -1,0 +1,68 @@
+{:tasks
+ {run
+  {:doc "Run the dao.star application (JVM default)"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "app.main" *command-line-args*)))}
+
+  build:jvm
+  {:doc "Build the JVM uberjar at target/app.jar"
+   :task (System/exit
+           (:exit (shell {:continue true} "clojure" "-T:build" "uber")))}
+
+  run:jvm
+  {:doc "Run the dao.star application on JVM"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "app.main" *command-line-args*)))}
+
+  build:jolt
+  {:doc "Compile a standalone Jolt binary at target/app-jolt"
+   :task (let [jolt (or (System/getenv "JOLT_EXE")
+                        (str (System/getProperty "user.home") "/workspace/jolt/bin/jolt"))]
+           (.mkdirs (java.io.File. "target"))
+           (System/exit
+             (:exit (apply shell {:continue true} jolt "build" "-m" "app.main" "-o" "target/app-jolt" *command-line-args*))))}
+
+  run:jolt
+  {:doc "Run the dao.star application on Jolt"
+   :task (let [jolt (or (System/getenv "JOLT_EXE")
+                        (str (System/getProperty "user.home") "/workspace/jolt/bin/jolt"))]
+           (System/exit
+             (:exit (apply shell {:continue true} jolt "-Srepro" "-M:jolt" "-m" "app.main" *command-line-args*))))}
+
+  build:node
+  {:doc "Compile the Node.js target via shadow-cljs"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "npx" "shadow-cljs" "compile" "node" *command-line-args*)))}
+
+  run:node
+  {:doc "Run the compiled Node.js target"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "node" "target/node.js" *command-line-args*)))}
+
+  build:dart
+  {:doc "Compile the Dart target via ClojureDart and dart compile exe"
+   :task (do
+           (let [r (shell {:continue true} "clojure" "-M:cljd" "compile")]
+             (when-not (zero? (:exit r)) (System/exit (:exit r))))
+           (System/exit
+             (:exit (apply shell {:continue true} "dart" "compile" "exe" "lib/cljd-out/app/main.dart" "-o" "target/app-dart" *command-line-args*))))}
+
+  run:dart
+  {:doc "Run the compiled Dart target"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "./target/app-dart" *command-line-args*)))}
+
+  test
+  {:doc "Run the test suite"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "clojure" "-M:test" *command-line-args*)))}
+
+  jing:peer
+  {:doc "A standalone dao.jing.dht storage peer (the shared dao.jing.dht.peer CLI from the datomworld library, on this project's classpath): clojure -M -m dao.jing.dht.peer with the arguments given (--dir PATH for a durable jing.file log, --port N, --bind-host H, --peers H:P,... to join a mesh, solo absent; --publish true|false). Usage: bb jing:peer --help"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.jing.dht.peer" *command-line-args*)))}
+
+  dql
+  {:doc "One Datalog query over this project's dao.jing content store: clojure -M -m dao.space.dql (--dir PATH (--head FILE | --address KEY) | --file PATH) --query EDN. Usage: bb dql --help"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.space.dql" *command-line-args*)))}}}

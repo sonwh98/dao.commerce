@@ -1,0 +1,6 @@
+[tools]
+# babashka backs the project's scripting surface (bb tasks / one-off peer
+# driving); pinned to the same version the datomworld repo gates its tooling
+# against, so a bb script written against one repo behaves identically in the
+# other.
+babashka = "1.13.225"
