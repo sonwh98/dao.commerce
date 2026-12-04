@@ -1,5 +1,5 @@
 (ns dao.commerce.browser
-  "Browser host for Flourish (`dao.commerce`).
+  "Browser host for `dao.commerce`.
    Runs `dao.commerce.client-program` inside `yin.vm.debruijn.register` in the
    browser and interprets its emitted stream effects into DOM updates,
    real Google OAuth 2.0, real Facebook Login, real Pera Wallet Connect,
@@ -19,8 +19,8 @@
   {"testnet" 416002
    "mainnet" 416001})
 
-(def ^:private storage-key "flourish.auth")
-(def ^:private wallet-storage-key "flourish.wallet")
+(def ^:private storage-key "dao.commerce.auth")
+(def ^:private wallet-storage-key "dao.commerce.wallet")
 
 (defonce ^:private runtime-state
   (atom {:vm nil
@@ -41,7 +41,7 @@
 
 (defn- get-config
   []
-  (let [^js root (.getElementById js/document "flourish-config")
+  (let [^js root (.getElementById js/document "dao-commerce-config")
         ^js ds (when root (.-dataset root))]
     {:network (or (when ds (.-network ds)) "testnet")
      :merchant-wallet (or (when ds (.-merchantWallet ds)) "")
@@ -65,6 +65,7 @@
   [signals]
   (if-let [url (get-action-url)]
     (js/fetch url #js {:method "POST"
+                       :keepalive true
                        :headers #js {"Content-Type" "application/json"}
                        :body (js/JSON.stringify (clj->js signals))})
     (js/Promise.resolve nil)))
@@ -99,7 +100,11 @@
   (try
     (if auth
       (.setItem js/localStorage storage-key (js/JSON.stringify (clj->js auth)))
-      (.removeItem js/localStorage storage-key))
+      (do
+        (.removeItem js/localStorage storage-key)
+        (.removeItem js/localStorage wallet-storage-key)
+        (.removeItem js/localStorage "flourish.auth")
+        (.removeItem js/localStorage "flourish.wallet")))
     (catch :default _ nil)))
 
 (defn- load-saved-auth
@@ -168,20 +173,33 @@
                           :userEmail email})))
 
       "sync-logout"
-      (do
+      (let [base (:base-path (get-config))
+            target (if (str/blank? base) "/" base)
+            finish! (fn [] (.replace (.-location js/window) target))]
         (hide-modal!)
         (save-auth! nil)
-        (-> (disconnect-providers!)
-            (.then (fn [_] (post-signals! {:act "logout"})))))
+        (try (.setItem js/sessionStorage "dao.commerce.flash" "Signed out.") (catch :default _ nil))
+        (-> (js/Promise.race
+              #js [(-> (disconnect-providers!)
+                       (.then (fn [_] (post-signals! {:act "logout"})))
+                       (.catch (fn [_] nil)))
+                   (js/Promise. (fn [resolve] (js/setTimeout resolve 350)))])
+            (.finally finish!)))
 
       "idle-logout"
-      (do
+      (let [msg (or (:reason eff) "Signed out after 15 minutes of inactivity.")
+            base (:base-path (get-config))
+            target (if (str/blank? base) "/" base)
+            finish! (fn [] (.replace (.-location js/window) target))]
         (hide-modal!)
         (save-auth! nil)
-        (-> (disconnect-providers!)
-            (.then (fn [_]
-                     (set-status-banner! (or (:reason eff) "Signed out after 15 minutes of inactivity."))
-                     (post-signals! {:act "idle-logout"})))))
+        (try (.setItem js/sessionStorage "dao.commerce.flash" msg) (catch :default _ nil))
+        (-> (js/Promise.race
+              #js [(-> (disconnect-providers!)
+                       (.then (fn [_] (post-signals! {:act "idle-logout"})))
+                       (.catch (fn [_] nil)))
+                   (js/Promise. (fn [resolve] (js/setTimeout resolve 350)))])
+            (.finally finish!)))
 
       nil)))
 
@@ -243,7 +261,7 @@
   (let [cid (str/trim (:google-client-id (get-config)))]
     (if (str/blank? cid)
       (set-modal-error!
-        "Google login is not configured. Set FLOURISH_GOOGLE_CLIENT_ID to your Google OAuth 2.0 Web Client ID and restart the server.")
+        "Google login is not configured. Set DAO_COMMERCE_GOOGLE_CLIENT_ID to your Google OAuth 2.0 Web Client ID and restart the server.")
       (-> (load-external-script! "https://accounts.google.com/gsi/client")
           (.then (fn [_]
                    (let [^js g (.-google js/window)
@@ -302,7 +320,7 @@
   (let [app-id (str/trim (:facebook-app-id (get-config)))]
     (if (str/blank? app-id)
       (set-modal-error!
-        "Facebook login is not configured. Set FLOURISH_FACEBOOK_APP_ID to your Meta App ID and restart the server.")
+        "Facebook login is not configured. Set DAO_COMMERCE_FACEBOOK_APP_ID to your Meta App ID and restart the server.")
       (-> (load-external-script! "https://connect.facebook.net/en_US/sdk.js")
           (.then (fn [_]
                    (let [^js fb (.-FB js/window)]
@@ -399,7 +417,7 @@
                            ^js req (.getTransactionParams algod)]
                        (-> (.do req)
                            (.then (fn [params]
-                                    (let [note-bytes (.encode (js/TextEncoder.) (str "Flourish Bakery: " summary-text))
+                                    (let [note-bytes (.encode (js/TextEncoder.) (str "dao.commerce: " summary-text))
                                           txn (.makePaymentTxnWithSuggestedParamsFromObject
                                                 algosdk
                                                 #js {:from addr
@@ -490,17 +508,22 @@
            :vm-in vm-in
            :vm-out vm-out
            :out-cursor (lease/oldest-cursor vm-out))
-    (set! (.-FlourishAuth js/window)
+    (set! (.-DaoCommerceAuth js/window)
           #js {:openModal (fn [] (dispatch-vm! {:op "open-modal" :now-ms (js/Date.now)}))
                :closeModal (fn [] (dispatch-vm! {:op "close-modal" :now-ms (js/Date.now)}))
                :loginGoogle login-google!
                :loginFacebook login-facebook!
                :loginPera login-pera!
                :logout (fn [] (dispatch-vm! {:op "logout" :now-ms (js/Date.now)}))})
-    (set! (.-FlourishPera js/window)
+    (set! (.-DaoCommercePera js/window)
           #js {:connect login-pera!
                :disconnect (fn [] (dispatch-vm! {:op "logout" :now-ms (js/Date.now)}))
                :payAndSubmitOrder pay-and-submit-order!})
+    (try
+      (when-let [flash (.getItem js/sessionStorage "dao.commerce.flash")]
+        (.removeItem js/sessionStorage "dao.commerce.flash")
+        (set-status-banner! flash))
+      (catch :default _ nil))
     (wire-activity-and-idle-timer!)
     (js/setTimeout
       (fn []

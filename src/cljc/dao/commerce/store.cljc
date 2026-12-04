@@ -1,5 +1,5 @@
 (ns dao.commerce.store
-  "Flourish stream-native composition facade & transactor.
+  "dao.commerce stream-native composition facade & transactor.
    Authoritative state lives ONLY in append-only `dao.stream` logs (`dao.commerce.streams`).
    Two independent peer interpreters materialize views from those streams:
    1. `dao.commerce.indexer`      — folds datoms into `dao.space` covered B-trees & `dao.jing`
@@ -23,7 +23,7 @@
 (def slugify streams/slugify)
 
 (defn create-store
-  "Construct the Flourish stream-native store composition:
+  "Construct the dao.commerce stream-native store composition:
    - authoritative domain streams (`:catalog`, `:inventory`, `:orders`)
    - `dao.space` + `dao.jing` indexer interpreter (`:mem` or `:dht`)
    - HTML catalog & inventory materializer interpreter"
@@ -32,9 +32,9 @@
     :or {mode :mem
          seed-products streams/seed-products
          network "testnet"
-         merchant-wallet "FLOURISH7777777777777777777777777777777777777777777777777A"
+         merchant-wallet "DAOCOMMERCE7777777777777777777777777777777777777777777777A"
          admin-wallets #{}
-         admin-emails #{"admin@flourish.vn"}}}]
+         admin-emails #{"admin@dao.commerce"}}}]
   (let [s (streams/create-domain-streams {:products seed-products})
         idx (indexer/create-indexer s {:mode mode :dht-opts dht-opts})
         mat (catalog-view/create-materializer s)
@@ -186,7 +186,7 @@
         unit' (let [u (str/trim (str (or unit "1 item")))]
                 (if (str/blank? u) "1 item" u))
         img' (let [i (str/trim (str (or image "")))]
-               (if (str/blank? i) "/images/flourish.jpg" i))
+               (if (str/blank? i) "/images/dao-commerce.jpg" i))
         fulf' (let [f (str/trim (str (or fulfillment "")))]
                 (if (str/blank? f) "Saigon Bake -> Da Lat Cold-Chain" f))
         s (unique-slug store (slugify name'))

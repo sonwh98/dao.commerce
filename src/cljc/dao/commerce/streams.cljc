@@ -1,5 +1,5 @@
 (ns dao.commerce.streams
-  "Append-only authoritative domain streams for Flourish on `dao.stream`.
+  "Append-only authoritative domain streams for dao.commerce on `dao.stream`.
    These complete-history logs are the sole source of truth; both `dao.space`
    (covered B-tree indexes in `dao.jing`) and the storefront HTML catalog &
    inventory view are independent materialized views observing these streams."
@@ -101,7 +101,7 @@
     :unit "90-min 1-on-1 session"
     :initial-stock 4
     :description "Hands-on baking consultation covering wild fermentation, highland humidity adjustments, and building a home grain mill routine."
-    :ingredients "Live 1-on-1 session + Flourish dehydrated family starter mailed to your door"
+    :ingredients "Live 1-on-1 session + dao.commerce dehydrated family starter mailed to your door"
     :image "/images/sourdough-mentorship-session.jpg"
     :fulfillment "Scheduled Online or Da Lat Kitchen Service"
     :available? true}])
@@ -186,7 +186,7 @@
                   [eid :product/unit (or (:unit p) "1 item") t datom/default-op]
                   [eid :product/description (or (:description p) "") t datom/default-op]
                   [eid :product/ingredients (or (:ingredients p) "") t datom/default-op]
-                  [eid :product/image (or (:image p) "/images/flourish.jpg") t datom/default-op]
+                  [eid :product/image (or (:image p) "/images/dao-commerce.jpg") t datom/default-op]
                   [eid :product/fulfillment (or (:fulfillment p) "Saigon Bake -> Da Lat Cold-Chain") t datom/default-op]
                   [eid :product/available? (if (some? (:available? p)) (boolean (:available? p)) true) t datom/default-op]]
             inv-eid (+ eid 10000)

@@ -80,7 +80,7 @@ Use [`dao.jing.dht`](../datomworld/src/cljc/dao/jing/dht.cljc) (composed through
   ```sh
   clojure -M:cljs -m shadow.cljs.devtools.cli release client
   ```
-  Output: `resources/public/js/flourish-client.js`.
+  Output: `resources/public/js/dao-commerce-client.js`.
 
 ---
 

@@ -8,6 +8,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [dao.space.query :as q]
+            [dao.star.driver :as driver]
             [dao.star.lease :as lease]
             [dao.stream :as stream]
             [dao.stream.http :as http]
@@ -120,9 +121,9 @@
           (is (not (store/admin-authorized? st "not-a-wallet")))
           (is (= :guest (store/user-role st nil nil)))
           (is (= :customer (store/user-role st customer-wallet nil)))
-          (is (= :customer (store/user-role st nil {:provider "google" :email "buyer@flourish.vn"})))
+          (is (= :customer (store/user-role st nil {:provider "google" :email "buyer@dao.commerce"})))
           (is (= :admin (store/user-role st admin-wallet nil)))
-          (is (= :admin (store/user-role st nil {:provider "google" :email "admin@flourish.vn"}))))
+          (is (= :admin (store/user-role st nil {:provider "google" :email "admin@dao.commerce"}))))
         (finally
           (store/close! st))))))
 
@@ -134,7 +135,7 @@
                             {:provider "google" :name "Minh Tran" :email "minh@example.com"}
 
                             (and (= provider "facebook") (= tok "valid-fb-admin-token"))
-                            {:provider "facebook" :name "Sonny Admin" :email "admin@flourish.vn"}
+                            {:provider "facebook" :name "Sonny Admin" :email "admin@dao.commerce"}
 
                             :else
                             (throw (ex-info "Invalid OAuth token"
@@ -162,7 +163,7 @@
             (is (str/includes? html "Continue with Facebook"))
             (is (str/includes? html "Pera Wallet Connect"))
             (is (str/includes? html "data-role=\"guest\""))
-            (is (str/includes? html "flourish-client.js"))
+            (is (str/includes? html "dao-commerce-client.js"))
 
             (let [sub-resp (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
               (step! 30)
@@ -179,7 +180,7 @@
                 (is (str/includes? rej-frame "data-role=\"guest\""))
                 (is (str/includes? rej-frame "Invalid or expired OAuth token"))
 
-                ;; 1. Customer logs in with verified Google OAuth token
+                ;; 1. Customer logs in with verified Google OAuth token and adds an item to basket
                 (boundary-request! shop-boundary
                                    {:method :post :path (str "/k/" tok0b)
                                     :body (json/write-str {:act "social-login"
@@ -196,52 +197,75 @@
                   (is (str/includes? cust-frame "Order History"))
                   (is (not (str/includes? cust-frame "Manage Catalog")))
 
-                  ;; 2. Logout switches back to Login and guest view
+                  ;; Add loaf to basket before logout
                   (boundary-request! shop-boundary
                                      {:method :post :path (str "/k/" tok1)
-                                      :body (json/write-str {:act "logout"})})
-                  (step! 50)
-                  (let [guest-frame (peek @sub-resp)
-                        tok2 (extract-token guest-frame)]
-                    (is (str/includes? guest-frame "data-role=\"guest\""))
-                    (is (str/includes? guest-frame ">Login<"))
-                    (is (not (str/includes? guest-frame ">Logout<")))
+                                      :body (json/write-str {:act "add"
+                                                             :arg "highland-country-sourdough"})})
+                  (step! 48)
+                  (let [basket-frame (peek @sub-resp)
+                        tok1b (extract-token basket-frame)]
+                    (is (str/includes? basket-frame "cart-badge"))
 
-                    ;; 3. Admin logs in with verified Facebook OAuth token -> UI reacts to Admin mode
-                    (boundary-request! shop-boundary
-                                       {:method :post :path (str "/k/" tok2)
-                                        :body (json/write-str {:act "social-login"
-                                                               :provider "facebook"
-                                                               :accessToken "valid-fb-admin-token"})})
-                    (step! 60)
-                    (step! 65)
-                    (let [admin-frame (peek @sub-resp)
-                          tok3 (extract-token admin-frame)]
-                      (is (str/includes? admin-frame "data-role=\"admin\""))
-                      (is (str/includes? admin-frame "Admin Mode"))
-                      (is (str/includes? admin-frame "Manage Orders"))
-                      (is (str/includes? admin-frame "Manage Catalog"))
-                      (is (str/includes? admin-frame ">Logout<"))
+                    ;; 2. Logout clears basket and halts/closes the dao.star session
+                    (let [logout-resp (boundary-request! shop-boundary
+                                                         {:method :post :path (str "/k/" tok1b)
+                                                          :body (json/write-str {:act "logout"})})]
+                      (step! 50)
+                      (step! 110)
+                      (let [logout-body (second @logout-resp)]
+                        (is (str/includes? logout-body "data-role=\"guest\""))
+                        (is (str/includes? logout-body ">Login<"))
+                        (is (not (str/includes? logout-body ">Logout<")))
+                        (is (not (str/includes? logout-body "cart-badge"))))
+                      ;; Session is closed & retired on the driver
+                      (is (empty? (driver/sessions (get-in site [:shop :driver])))))
 
-                      ;; 4. Admin can execute reactive stock batch directly from storefront
-                      (boundary-request! shop-boundary
-                                         {:method :post :path (str "/k/" tok3)
-                                          :body (json/write-str {:act "admin-add-stock"
-                                                                 :arg "highland-country-sourdough"})})
-                      (step! 70)
-                      (step! 80)
-                      (is (= 17 (store/stock-for (:store site) "highland-country-sourdough")))
-
-                      ;; 5. Idle auto-logout reverts admin back to guest with Login button
-                      (let [tok4 (extract-token (peek @sub-resp))]
+                    ;; 3. Fresh session for Admin login with verified Facebook OAuth token
+                    (let [begin2 (boundary-request! shop-boundary {:method :get :path "/"})]
+                      (step! 120)
+                      (step! 130)
+                      (let [html2 (second @begin2)
+                            tok2 (extract-token html2)
+                            sub2 (boundary-request! shop-boundary {:method :get :path (str "/s/" tok2)})]
+                        (is (not (str/includes? html2 "cart-badge")))
+                        (step! 140)
                         (boundary-request! shop-boundary
-                                           {:method :post :path (str "/k/" tok4)
-                                            :body (json/write-str {:act "idle-logout"})})
-                        (step! 90)
-                        (let [idle-frame (peek @sub-resp)]
-                          (is (str/includes? idle-frame "data-role=\"guest\""))
-                          (is (str/includes? idle-frame ">Login<"))
-                          (is (str/includes? idle-frame "15 minutes of inactivity")))))))))))
+                                           {:method :post :path (str "/k/" tok2)
+                                            :body (json/write-str {:act "social-login"
+                                                                   :provider "facebook"
+                                                                   :accessToken "valid-fb-admin-token"})})
+                        (step! 150)
+                        (step! 160)
+                        (let [admin-frame (peek @sub2)
+                              tok3 (extract-token admin-frame)]
+                          (is (str/includes? admin-frame "data-role=\"admin\""))
+                          (is (str/includes? admin-frame "Admin Mode"))
+                          (is (str/includes? admin-frame "Manage Orders"))
+                          (is (str/includes? admin-frame "Manage Catalog"))
+                          (is (str/includes? admin-frame ">Logout<"))
+
+                          ;; 4. Admin can execute reactive stock batch directly from storefront
+                          (boundary-request! shop-boundary
+                                             {:method :post :path (str "/k/" tok3)
+                                              :body (json/write-str {:act "admin-add-stock"
+                                                                     :arg "highland-country-sourdough"})})
+                          (step! 170)
+                          (step! 180)
+                          (is (= 17 (store/stock-for (:store site) "highland-country-sourdough")))
+
+                          ;; 5. Idle auto-logout closes admin session and clears state
+                          (let [tok4 (extract-token (peek @sub2))
+                                idle-resp (boundary-request! shop-boundary
+                                                             {:method :post :path (str "/k/" tok4)
+                                                              :body (json/write-str {:act "idle-logout"})})]
+                            (step! 190)
+                            (step! 250)
+                            (let [idle-body (second @idle-resp)]
+                              (is (str/includes? idle-body "data-role=\"guest\""))
+                              (is (str/includes? idle-body ">Login<"))
+                              (is (str/includes? idle-body "15 minutes of inactivity")))
+                            (is (empty? (driver/sessions (get-in site [:shop :driver]))))))))))))))
         (finally
           ((:stop! site)))))))
 
@@ -269,7 +293,7 @@
         (is (= "show-modal" (get-in r [:effect :op]))))
 
       ;; Login with Google at t = 1000
-      (let [r (send! {:op "login" :provider "google" :name "Lan" :email "lan@flourish.vn" :wallet "" :now-ms 1000})]
+      (let [r (send! {:op "login" :provider "google" :name "Lan" :email "lan@dao.commerce" :wallet "" :now-ms 1000})]
         (is (true? (:logged-in r)))
         (is (false? (:modal-open r)))
         (is (= "sync-login" (get-in r [:effect :op]))))
@@ -303,7 +327,7 @@
           (let [html (second @begin-resp)
                 tok0 (extract-token html)]
             (is (some? tok0))
-            (is (str/includes? html "Flourish"))
+            (is (str/includes? html "dao.commerce"))
             (is (str/includes? html "12 left"))
             (let [sub-resp (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
               (step! 30)
@@ -372,7 +396,7 @@
                                            :pStock "7"
                                            :pDesc "Olive oil focaccia topped with roasted Da Lat artichoke hearts."
                                            :pIngredients "Organic wheat, artichoke, rosemary, sea salt"
-                                           :pImage "/images/flourish.jpg"
+                                           :pImage "/images/dao-commerce.jpg"
                                            :pFulfillment "Saigon Bake -> Da Lat Cold-Chain"})})
               (step! 50)
               (step! 60)
@@ -385,12 +409,61 @@
         (finally
           ((:stop! site)))))))
 
+(deftest basket-buy-button-guest-and-logged-in-test
+  (testing "basket view has a single Buy button: opens login modal for guests and says Payment successful when logged in"
+    (let [stub-verifier (fn [provider tok]
+                          (if (and (= provider "google") (= tok "valid-google-token"))
+                            {:provider "google" :name "Lan" :email "lan@dao.commerce"}
+                            (throw (ex-info "bad" {:reason "bad"}))))
+          site (main/assemble-site {:store-opts {:mode :mem}
+                                    :oauth-verifier stub-verifier})
+          shop-boundary (get-in site [:shop :boundary])
+          step! (:step! site)]
+      (try
+        (let [begin-resp (boundary-request! shop-boundary {:method :get :path "/"})]
+          (step! 10)
+          (step! 20)
+          (let [tok0 (extract-token (second @begin-resp))
+                sub-resp (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
+            (step! 30)
+            ;; Add item and open basket as guest
+            (boundary-request! shop-boundary {:method :post :path (str "/k/" tok0)
+                                              :body (json/write-str {:act "add" :arg "highland-country-sourdough"})})
+            (step! 40)
+            (let [tok1 (extract-token (peek @sub-resp))]
+              (boundary-request! shop-boundary {:method :post :path (str "/k/" tok1)
+                                                :body (json/write-str {:act "nav" :arg "cart"})})
+              (step! 50)
+              (let [guest-cart (peek @sub-resp)
+                    tok2 (extract-token guest-cart)]
+                (is (str/includes? guest-cart "onclick=\"window.DaoCommerceAuth?.openModal()\">Buy</button>"))
+                (is (not (str/includes? guest-cart "Pera Wallet Connect</button>")))
+                ;; Log in via Google, then click Buy
+                (boundary-request! shop-boundary {:method :post :path (str "/k/" tok2)
+                                                  :body (json/write-str {:act "social-login"
+                                                                         :provider "google"
+                                                                         :accessToken "valid-google-token"})})
+                (step! 60)
+                (step! 70)
+                (let [authed-cart (peek @sub-resp)
+                      tok3 (extract-token authed-cart)]
+                  (is (str/includes? authed-cart "$act='buy'"))
+                  (is (str/includes? authed-cart ">Buy</button>"))
+                  (boundary-request! shop-boundary {:method :post :path (str "/k/" tok3)
+                                                    :body (json/write-str {:act "buy"})})
+                  (step! 80)
+                  (let [paid-cart (peek @sub-resp)]
+                    (is (str/includes? paid-cart "Payment successful"))
+                    (is (not (str/includes? paid-cart "cart-badge")))))))))
+        (finally
+          ((:stop! site)))))))
+
 (deftest edge-routing-and-static-security-test
   (testing "admin prefix stripping and static path traversal refusal"
     (is (= "/" (main/strip-admin-prefix "/admin")))
     (is (= "/s/abc" (main/strip-admin-prefix "/admin/s/abc")))
     (is (nil? (main/strip-admin-prefix "/")))
     (let [root (.toAbsolutePath (java.nio.file.Paths/get "resources/public" (make-array String 0)))]
-      (is (some? (main/static-file root "/css/flourish.css")))
+      (is (some? (main/static-file root "/css/dao-commerce.css")))
       (is (some? (main/static-file root "/js/datastar.js")))
       (is (nil? (main/static-file root "/../../deps.edn"))))))

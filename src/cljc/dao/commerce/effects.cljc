@@ -1,5 +1,5 @@
 (ns dao.commerce.effects
-  "Stepped peer effects interpreter for Flourish.
+  "Stepped peer effects interpreter for dao.commerce.
    Observes each shop and admin session's `vm-out` medium with its own cursor,
    verifies Google/Facebook OAuth tokens and Algorand wallet authorization,
    executes dao.space + dao.jing transactions via `dao.commerce.store`, and

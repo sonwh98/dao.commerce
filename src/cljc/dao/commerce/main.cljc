@@ -1,5 +1,5 @@
 (ns dao.commerce.main
-  "Flourish — dao.star Mode 1 e-commerce application entrypoint.
+  "dao.commerce — dao.star Mode 1 e-commerce application entrypoint.
    Wires two independent dao.star compositions (customer storefront at `/` and
    merchant backend at `/admin`) over one HTTP edge, backed by `dao.space` +
    `dao.jing` (dev `:mem` or prod `:dht`), stepped in a single owner loop."
@@ -176,10 +176,13 @@
    (defn serve-static
      [root path]
      (if-let [f (static-file root path)]
-       (let [ext (str/lower-case (last (str/split (.getName f) #"\.")))]
+       (let [ext (str/lower-case (last (str/split (.getName f) #"\.")))
+             cache-ctl (if (#{"js" "css"} ext)
+                         "no-cache, no-store, must-revalidate"
+                         "public, max-age=3600")]
          {:status 200
           :headers {"content-type" (get content-types ext "application/octet-stream")
-                    "cache-control" "public, max-age=3600"}
+                    "cache-control" cache-ctl}
           :body f})
        {:status 404
         :headers {"content-type" "text/plain; charset=utf-8"}
@@ -207,7 +210,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn assemble-site
-  "Assemble the complete Flourish site (store, storefront, admin, effects) without
+  "Assemble the complete dao.commerce site (store, storefront, admin, effects) without
    binding a socket — ideal for deterministic in-memory tests."
   [{:keys [store-opts timing clock-fn oauth-verifier]
     :or {store-opts {}
@@ -217,13 +220,13 @@
                {:program program/shop-program
                 :begin-fn #(view/shop-begin st %)
                 :project-fn #(view/shop-project st %1 %2)
-                :subscribe-expired-fn #(view/expired-sse "flourish-app" "/")
+                :subscribe-expired-fn #(view/expired-sse "dao-commerce-app" "/")
                 :timing timing})
         admin (assemble-app
                 {:program program/admin-program
                  :begin-fn #(view/admin-begin st %)
                  :project-fn #(view/admin-project st %1 %2)
-                 :subscribe-expired-fn #(view/expired-sse "flourish-admin" "/admin")
+                 :subscribe-expired-fn #(view/expired-sse "dao-commerce-admin" "/admin")
                  :timing timing})
         fx (effects/make-effects (cond-> {:shop-driver (:driver shop)
                                           :admin-driver (:driver admin)
@@ -260,39 +263,39 @@
 #?(:clj
    (defn env->store-opts
      []
-     (let [mode (if (= "dht" (str/lower-case (or (System/getenv "FLOURISH_STORE_MODE") "mem")))
+     (let [mode (if (= "dht" (str/lower-case (or (System/getenv "DAO_COMMERCE_STORE_MODE") "mem")))
                   :dht
                   :mem)
-           admin-raw (or (System/getenv "FLOURISH_ADMIN_WALLETS") "")
+           admin-raw (or (System/getenv "DAO_COMMERCE_ADMIN_WALLETS") "")
            admin-set (->> (str/split admin-raw #",")
                           (map str/trim)
                           (remove str/blank?)
                           set)
-           admin-emails-raw (System/getenv "FLOURISH_ADMIN_EMAILS")
+           admin-emails-raw (System/getenv "DAO_COMMERCE_ADMIN_EMAILS")
            admin-emails (if admin-emails-raw
                           (->> (str/split admin-emails-raw #",")
                                (map str/trim)
                                (remove str/blank?)
                                set)
-                          #{"admin@flourish.vn"})]
+                          #{"admin@dao.commerce"})]
        (cond-> {:mode mode
-                :network (or (System/getenv "FLOURISH_ALGO_NETWORK") "testnet")
+                :network (or (System/getenv "DAO_COMMERCE_ALGO_NETWORK") "testnet")
                 :admin-wallets admin-set
                 :admin-emails admin-emails}
-         (System/getenv "FLOURISH_MERCHANT_WALLET")
-         (assoc :merchant-wallet (System/getenv "FLOURISH_MERCHANT_WALLET"))
+         (System/getenv "DAO_COMMERCE_MERCHANT_WALLET")
+         (assoc :merchant-wallet (System/getenv "DAO_COMMERCE_MERCHANT_WALLET"))
 
-         (System/getenv "FLOURISH_GOOGLE_CLIENT_ID")
-         (assoc :google-client-id (System/getenv "FLOURISH_GOOGLE_CLIENT_ID"))
+         (System/getenv "DAO_COMMERCE_GOOGLE_CLIENT_ID")
+         (assoc :google-client-id (System/getenv "DAO_COMMERCE_GOOGLE_CLIENT_ID"))
 
-         (System/getenv "FLOURISH_FACEBOOK_APP_ID")
-         (assoc :facebook-app-id (System/getenv "FLOURISH_FACEBOOK_APP_ID"))
+         (System/getenv "DAO_COMMERCE_FACEBOOK_APP_ID")
+         (assoc :facebook-app-id (System/getenv "DAO_COMMERCE_FACEBOOK_APP_ID"))
 
          (= mode :dht)
-         (assoc :dht-opts {:dir (or (System/getenv "FLOURISH_DATA_DIR") "target/flourish-dht")
-                           :bind-host (or (System/getenv "FLOURISH_DHT_HOST") "127.0.0.1")
-                           :bind-port (or (some-> (System/getenv "FLOURISH_DHT_PORT") parse-long) 4240)
-                           :peers (or (parse-peers (System/getenv "FLOURISH_PEERS")) [])
+         (assoc :dht-opts {:dir (or (System/getenv "DAO_COMMERCE_DATA_DIR") "target/dao-commerce-dht")
+                           :bind-host (or (System/getenv "DAO_COMMERCE_DHT_HOST") "127.0.0.1")
+                           :bind-port (or (some-> (System/getenv "DAO_COMMERCE_DHT_PORT") parse-long) 4240)
+                           :peers (or (parse-peers (System/getenv "DAO_COMMERCE_PEERS")) [])
                            :publish? true})))))
 
 #?(:clj
@@ -316,7 +319,7 @@
                                      ((:step! site) (- (System/currentTimeMillis) started))
                                      (catch Throwable t
                                        (binding [*out* *err*]
-                                         (println "flourish step error:" (.getMessage t)))))
+                                         (println "dao.commerce step error:" (.getMessage t)))))
                                    (Thread/sleep (long tick-ms)))))
                          (.setDaemon true)
                          (.start))]
@@ -335,7 +338,7 @@
            host (or (System/getenv "HOST") "0.0.0.0")
            asset-root (or (System/getenv "ASSET_ROOT") default-asset-root)
            site (start! {:port port :host host :asset-root asset-root})]
-       (println (str "Flourish Bakery listening on http://localhost:" (:port site)
+       (println (str "dao.commerce listening on http://localhost:" (:port site)
                      " (storefront: / | merchant backend: /admin)"))
        (.addShutdownHook (Runtime/getRuntime)
                          (Thread. (fn [] ((:stop! site)))))

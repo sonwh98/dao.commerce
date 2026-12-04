@@ -1,5 +1,5 @@
 (ns dao.commerce.view
-  "Pure HTML and Datastar SSE projections for Flourish.
+  "Pure HTML and Datastar SSE projections for dao.commerce.
    The catalog & live inventory HTML is pre-materialized by the independent
    `dao.commerce.catalog-view` stream interpreter; `dao.space` order queries come from
    the peer `dao.commerce.indexer` interpreter.
@@ -29,8 +29,8 @@
   (sse-patch
     (str "<div id=\"" (esc app-id) "\" class=\"container\">"
          "<div class=\"panel\"><h2>Session refreshed</h2>"
-         "<p>Your Flourish session has timed out. Reload to reconnect with the bakery.</p>"
-         "<a class=\"btn btn-primary\" href=\"" (esc reload-href) "\">Return to Flourish</a>"
+         "<p>Your dao.commerce session has timed out. Reload to reconnect with the bakery.</p>"
+         "<a class=\"btn btn-primary\" href=\"" (esc reload-href) "\">Return to dao.commerce</a>"
          "</div></div>")))
 
 (defn- importmap-html
@@ -46,24 +46,24 @@
   []
   (str "<div id=\"login-modal\" class=\"modal-backdrop\" style=\"display:none;\" "
        "role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"login-modal-title\" "
-       "onclick=\"if(event.target===this){window.FlourishAuth?.closeModal();}\">"
+       "onclick=\"if(event.target===this){window.DaoCommerceAuth?.closeModal();}\">"
        "<div class=\"modal-card\">"
        "<div class=\"modal-header\">"
-       "<h2 id=\"login-modal-title\">Sign in to Flourish</h2>"
+       "<h2 id=\"login-modal-title\">Sign in to dao.commerce</h2>"
        "<button type=\"button\" class=\"modal-close\" aria-label=\"Close login dialog\" "
-       "onclick=\"window.FlourishAuth?.closeModal()\">&times;</button>"
+       "onclick=\"window.DaoCommerceAuth?.closeModal()\">&times;</button>"
        "</div>"
        "<p class=\"modal-sub\">Choose how you would like to sign in. Inactive sessions automatically sign out after 15 minutes.</p>"
        "<div id=\"login-modal-error\" class=\"notice error\" style=\"display:none;\"></div>"
        "<div id=\"login-providers\" class=\"login-stack\">"
-       "<button type=\"button\" class=\"btn btn-google\" onclick=\"window.FlourishAuth?.loginGoogle()\">"
+       "<button type=\"button\" class=\"btn btn-google\" onclick=\"window.DaoCommerceAuth?.loginGoogle()\">"
        "<span class=\"provider-icon\" aria-hidden=\"true\">G</span> Continue with Google"
        "</button>"
-       "<button type=\"button\" class=\"btn btn-facebook\" onclick=\"window.FlourishAuth?.loginFacebook()\">"
+       "<button type=\"button\" class=\"btn btn-facebook\" onclick=\"window.DaoCommerceAuth?.loginFacebook()\">"
        "<span class=\"provider-icon\" aria-hidden=\"true\">f</span> Continue with Facebook"
        "</button>"
        "<div class=\"login-divider\"><span>or Web3 wallet</span></div>"
-       "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishAuth?.loginPera()\">"
+       "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.DaoCommerceAuth?.loginPera()\">"
        "<span class=\"provider-icon\" aria-hidden=\"true\">&#9670;</span> Pera Wallet Connect"
        "</button>"
        "</div>"
@@ -82,13 +82,13 @@
          "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"
          "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"
          "<link href=\"https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap\" rel=\"stylesheet\">"
-         "<link rel=\"stylesheet\" href=\"/css/flourish.css\">"
+         "<link rel=\"stylesheet\" href=\"/css/dao-commerce.css?v=2\">"
          (importmap-html {:pera-sdk-url pera-sdk-url :algosdk-url algosdk-url})
          "<script type=\"module\" src=\"/js/datastar.js\"></script>"
-         "<script defer src=\"/js/flourish-client.js\"></script>"
+         "<script defer src=\"/js/dao-commerce-client.js?v=2\"></script>"
          "</head>"
          "<body data-init=\"@get('" (esc sub-url) "', {retry: 'always'})\">"
-         "<div id=\"flourish-config\" data-network=\"" (esc network)
+         "<div id=\"dao-commerce-config\" data-network=\"" (esc network)
          "\" data-merchant-wallet=\"" (esc merchant-wallet)
          "\" data-google-client-id=\"" (esc (or google-client-id ""))
          "\" data-facebook-app-id=\"" (esc (or facebook-app-id ""))
@@ -100,8 +100,8 @@
 
 (defn- logo-img
   [cls alt]
-  (str "<img class=\"" cls "\" src=\"/images/flourish.jpg\" alt=\"" (esc alt)
-       "\" onerror=\"this.onerror=null;this.src='/images/flourish-emblem.svg';\">"))
+  (str "<img class=\"" cls "\" src=\"/images/dao-commerce.jpg\" alt=\"" (esc alt)
+       "\" onerror=\"this.onerror=null;this.src='/images/dao-commerce-emblem.svg';\">"))
 
 (defn- post-action-attr
   "Datastar click handler posting a static JSON act/arg payload."
@@ -159,13 +159,13 @@
         logged-in? (not= :guest role)
         role-label (case role :admin "Admin" :customer "Customer" nil)]
     (str "<div class=\"ribbon\">"
-         "<strong>Flourish Online Bakery</strong> · Stone-milled in Saigon, delivered chilled to misty <strong>Da Lat, VN</strong> · Pay with <strong>Algorand Pera Wallet</strong>"
+         "<strong>dao.commerce Online Bakery</strong> · Stone-milled in Saigon, delivered chilled to misty <strong>Da Lat, VN</strong> · Pay with <strong>Algorand Pera Wallet</strong>"
          "</div>"
          "<header class=\"site-header\">"
          "<div class=\"header-inner\">"
          "<button type=\"button\" class=\"brand\" " (post-action-attr "" token "nav" "catalog") ">"
-         (logo-img "brand-logo" "Flourish Baked by Generations")
-         "<div><div class=\"brand-title\">Flourish</div>"
+         (logo-img "brand-logo" "dao.commerce Baked by Generations")
+         "<div><div class=\"brand-title\">dao.commerce</div>"
          "<div class=\"brand-sub\">Baked by Generations · Saigon &rarr; Da Lat</div></div>"
          "</button>"
          "<nav class=\"nav-links\" aria-label=\"Store navigation\">"
@@ -191,8 +191,8 @@
            (str "<span class=\"role-badge role-" (name role) "\">" (esc role-label) "</span>"
                 "<span class=\"wallet-pill\" title=\"" (esc (or wallet (:email auth) "")) "\">&#9679; "
                 (esc (user-identity-label wallet auth)) "</span>"
-                "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.FlourishAuth?.logout()\">Logout</button>")
-           "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>")
+                "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.DaoCommerceAuth?.logout()\">Logout</button>")
+           "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>")
          "</div>"
          "</div></header>")))
 
@@ -244,7 +244,7 @@
          "</div>"
          "</div>"
          "<div class=\"hero-logo-card\">"
-         (logo-img "" "Flourish — Baked by Generations")
+         (logo-img "" "dao.commerce — Baked by Generations")
          "</div>"
          "</section>"
          "<div class=\"catalog-toolbar\">"
@@ -302,11 +302,10 @@
          (post-action-attr "" token "nav" "catalog") ">Return to Shop</button></div>")))
 
 (defn- render-cart-page
-  [st token {:keys [wallet]} summary]
+  [st token {:keys [wallet auth]} summary]
   (let [{:keys [lines total-algo total-vnd]} summary
-        summary-text (str/join ", " (map #(str (:qty %) "x " (:name %)) lines))]
-    (str "<div class=\"checkout-grid\">"
-         "<div class=\"panel\">"
+        logged-in? (not= :guest (store/user-role st wallet auth))]
+    (str "<div class=\"panel\" style=\"max-width:760px;margin:0 auto;\">"
          "<h2>Your Basket</h2>"
          (if (empty? lines)
            (str "<p>Your basket is currently empty. Explore our Saigon-baked sourdoughs, heritage grains, and Da Lat subscriptions.</p>"
@@ -333,42 +332,14 @@
                 "<div class=\"price-algo\" style=\"font-size:1.3rem;\">" (esc (store/format-algo total-algo)) "</div>"
                 (when (pos? total-vnd)
                   (str "<div class=\"price-vnd\">~" (esc (store/format-price-vnd total-vnd)) "</div>"))
-                "</div></div>"))
-         "</div>"
-         "<div class=\"panel\">"
-         "<h2>Da Lat Delivery &amp; Checkout</h2>"
-         (if-not (store/valid-algo-address? wallet)
-           (str "<div class=\"notice\">Sign in or connect your <strong>Pera Wallet</strong> to complete Algorand checkout.</div>"
-                "<div style=\"display:flex;gap:0.6rem;flex-wrap:wrap;\">"
-                "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>"
-                "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishAuth?.loginPera()\">Pera Wallet Connect</button>"
-                "</div>")
-           (str "<p style=\"font-size:0.86rem;color:var(--ink-soft);\">Account: <span class=\"mono\">"
-                (esc (store/short-wallet wallet)) "</span></p>"
-                "<div class=\"form-grid\">"
-                "<div class=\"form-field\"><label for=\"order-recipient\">Recipient Name</label>"
-                "<input id=\"order-recipient\" class=\"input\" type=\"text\" placeholder=\"Nguyen Minh\"></div>"
-                "<div class=\"form-field\"><label for=\"order-phone\">Phone (VN)</label>"
-                "<input id=\"order-phone\" class=\"input\" type=\"tel\" placeholder=\"090 123 4567\"></div>"
-                "<div class=\"form-field full\"><label for=\"order-area\">Delivery Zone (Saigon &rarr; Da Lat)</label>"
-                "<select id=\"order-area\" class=\"select\">"
-                (apply str (for [area store/delivery-areas]
-                             (str "<option value=\"" (esc area) "\">" (esc area) "</option>")))
-                "</select></div>"
-                "<div class=\"form-field full\"><label for=\"order-address\">Street Address / Homestay / Cafe</label>"
-                "<input id=\"order-address\" class=\"input\" type=\"text\" placeholder=\"12 Xuan Truong, Da Lat, Lam Dong\"></div>"
-                "<div class=\"form-field full\"><label for=\"order-notes\">Baking or Delivery Notes</label>"
-                "<textarea id=\"order-notes\" class=\"textarea\" rows=\"2\" placeholder=\"Slice sourdough? Preferred morning delivery window?\"></textarea></div>"
-                "</div>"
-                "<div style=\"margin-top:1.1rem;\">"
-                (if (empty? lines)
-                  "<button type=\"button\" class=\"btn btn-outline\" disabled>Add items to pay</button>"
-                  (str "<button type=\"button\" class=\"btn btn-pera\" "
-                       "onclick=\"window.FlourishPera?.payAndSubmitOrder(" total-algo ", '"
-                       (esc (str/replace summary-text "'" "")) "')\">"
-                       "Pay " (esc (store/format-algo total-algo)) " with Pera Wallet</button>"))
+                "</div></div>"
+                "<div style=\"margin-top:1.25rem;display:flex;justify-content:flex-end;\">"
+                (if logged-in?
+                  (str "<button type=\"button\" class=\"btn btn-primary\" "
+                       (post-action-attr "" token "buy") ">Buy</button>")
+                  "<button type=\"button\" class=\"btn btn-primary\" onclick=\"window.DaoCommerceAuth?.openModal()\">Buy</button>")
                 "</div>"))
-         "</div></div>")))
+         "</div>")))
 
 (defn- render-orders-page
   [st token {:keys [wallet]}]
@@ -376,7 +347,7 @@
        "<h2>Order History</h2>"
        (if-not (store/valid-algo-address? wallet)
          (str "<p>Connect your Pera Wallet via Login to view on-chain Algorand orders linked to your wallet.</p>"
-              "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>")
+              "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>")
          (let [orders (store/list-orders-by-wallet st wallet)]
            (if (empty? orders)
              (str "<p>No orders yet for <span class=\"mono\">" (esc (store/short-wallet wallet)) "</span>.</p>"
@@ -494,7 +465,7 @@
   [base-path token publish-act cancel-act cancel-arg]
   (str "<div class=\"panel\">"
        "<h2>Add Product or Service</h2>"
-       "<p style=\"color:var(--ink-soft);margin-top:-0.4rem;margin-bottom:1.25rem;\">New items transact directly into <strong>dao.space</strong> + <strong>dao.jing</strong> and appear immediately on the Flourish storefront.</p>"
+       "<p style=\"color:var(--ink-soft);margin-top:-0.4rem;margin-bottom:1.25rem;\">New items transact directly into <strong>dao.space</strong> + <strong>dao.jing</strong> and appear immediately on the dao.commerce storefront.</p>"
        "<div class=\"form-grid\">"
        "<div class=\"form-field\"><label for=\"p-name\">Name *</label>"
        "<input id=\"p-name\" class=\"input\" type=\"text\" data-bind:pName placeholder=\"Da Lat Artichoke &amp; Rosemary Focaccia\"></div>"
@@ -520,7 +491,7 @@
        "<div class=\"form-field\"><label for=\"p-fulfillment\">Fulfillment Method</label>"
        "<input id=\"p-fulfillment\" class=\"input\" type=\"text\" data-bind:pFulfillment placeholder=\"Saigon Bake -> Da Lat Cold-Chain\"></div>"
        "<div class=\"form-field full\"><label for=\"p-image\">Image Path</label>"
-       "<input id=\"p-image\" class=\"input\" type=\"text\" data-bind:pImage placeholder=\"/images/flourish.jpg\"></div>"
+       "<input id=\"p-image\" class=\"input\" type=\"text\" data-bind:pImage placeholder=\"/images/dao-commerce.jpg\"></div>"
        "<div class=\"form-field full\"><label for=\"p-ingredients\">Ingredients / Deliverables</label>"
        "<input id=\"p-ingredients\" class=\"input\" type=\"text\" data-bind:pIngredients placeholder=\"Organic wheat, Da Lat rosemary, olive oil, sea salt\"></div>"
        "<div class=\"form-field full\"><label for=\"p-desc\">Description</label>"
@@ -538,9 +509,9 @@
   (let [summary (cart-summary st (:cart model))
         role (store/user-role st (:wallet model) (:auth model))
         page (or (:page model) "catalog")]
-    (str "<div id=\"flourish-app\" data-token=\"" (esc token)
+    (str "<div id=\"dao-commerce-app\" data-token=\"" (esc token)
          "\" data-role=\"" (name role)
-         "\" data-signals=\"{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/flourish.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
+         "\" data-signals=\"{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
          (shop-header st token model (:count summary))
          "<main class=\"container\">"
          (render-role-banner st token role model)
@@ -566,7 +537,7 @@
            (render-catalog-page st token model))
          "</main>"
          "<footer class=\"site-footer\"><div class=\"footer-inner\">"
-         "<div><strong>Flourish — Baked by Generations</strong> &middot; Online Bakery in Saigon delivering to Da Lat, Lam Dong, VN</div>"
+         "<div><strong>dao.commerce — Baked by Generations</strong> &middot; Online Bakery in Saigon delivering to Da Lat, Lam Dong, VN</div>"
          "<div>Powered by <strong>dao.star</strong> &middot; <strong>dao.space</strong> &middot; <strong>yin.vm</strong></div>"
          "</div></footer>"
          "</div>")))
@@ -576,7 +547,7 @@
   (let [{:keys [network merchant-wallet google-client-id facebook-app-id
                 pera-sdk-url algosdk-url]} (:config st)]
     (page-shell
-      {:title "Flourish — Baked by Generations | Saigon to Da Lat Online Bakery"
+      {:title "dao.commerce — Baked by Generations | Saigon to Da Lat Online Bakery"
        :token token
        :base-path ""
        :network network
@@ -598,13 +569,13 @@
 (defn- admin-header
   [token {:keys [tab wallet]}]
   (str "<div class=\"ribbon\">"
-       "<strong>Flourish Merchant Backend</strong> · Orders &amp; Catalog Management · Pera Wallet Authentication"
+       "<strong>dao.commerce Merchant Backend</strong> · Orders &amp; Catalog Management · Pera Wallet Authentication"
        "</div>"
        "<header class=\"site-header\">"
        "<div class=\"header-inner\">"
        "<div class=\"brand\">"
-       (logo-img "brand-logo" "Flourish Merchant")
-       "<div><div class=\"brand-title\">Flourish Studio</div>"
+       (logo-img "brand-logo" "dao.commerce Merchant")
+       "<div><div class=\"brand-title\">dao.commerce Studio</div>"
        "<div class=\"brand-sub\">Merchant Backend &amp; Catalog</div></div>"
        "</div>"
        "<nav class=\"nav-links\">"
@@ -620,8 +591,8 @@
        (if (store/valid-algo-address? wallet)
          (str "<span class=\"wallet-pill\" title=\"" (esc wallet) "\">&#9679; "
               (esc (store/short-wallet wallet)) "</span>"
-              "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.FlourishAuth?.logout()\">Logout</button>")
-         "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>")
+              "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.DaoCommerceAuth?.logout()\">Logout</button>")
+         "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>")
        "</div>"
        "</div></header>"))
 
@@ -635,8 +606,8 @@
         total-rev (reduce + 0 (map :total-microalgo orders))
         pending-count (count (remove #(#{"delivered" "cancelled"} (:status %)) orders))
         manifest (some-> (store/manifest-address st) name)]
-    (str "<div id=\"flourish-admin\" data-token=\"" (esc token)
-         "\" data-signals=\"{act:'',arg:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/flourish.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
+    (str "<div id=\"dao-commerce-admin\" data-token=\"" (esc token)
+         "\" data-signals=\"{act:'',arg:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
          (admin-header token model)
          "<main class=\"container\">"
          "<div id=\"pera-status\" class=\"notice\" style=\"display:none;\"></div>"
@@ -648,12 +619,12 @@
                 "<h2>Merchant Sign-In</h2>"
                 (if (store/valid-algo-address? wallet)
                   (str "<p class=\"notice error\">Wallet <span class=\"mono\">" (esc (store/short-wallet wallet))
-                       "</span> is not in FLOURISH_ADMIN_WALLETS.</p>")
-                  "<p>Sign in with your authorized <strong>Algorand Pera Wallet</strong> to view customer orders and publish products or services to the Flourish storefront.</p>")
-                "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>"
+                       "</span> is not in DAO_COMMERCE_ADMIN_WALLETS.</p>")
+                  "<p>Sign in with your authorized <strong>Algorand Pera Wallet</strong> to view customer orders and publish products or services to the dao.commerce storefront.</p>")
+                "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>"
                 "</div>")
            (str (when (empty? (get-in st [:config :admin-wallets]))
-                  "<div class=\"notice\">Dev mode: <code>FLOURISH_ADMIN_WALLETS</code> is unset, so any connected Pera Wallet can preview the merchant backend.</div>")
+                  "<div class=\"notice\">Dev mode: <code>DAO_COMMERCE_ADMIN_WALLETS</code> is unset, so any connected Pera Wallet can preview the merchant backend.</div>")
                 "<div class=\"stats-row\">"
                 "<div class=\"stat-card\"><div class=\"stat-label\">Total Orders</div><div class=\"stat-value\">" (count orders) "</div></div>"
                 "<div class=\"stat-card\"><div class=\"stat-label\">Open Fulfillment</div><div class=\"stat-value\">" pending-count "</div></div>"
@@ -673,7 +644,7 @@
   (let [{:keys [network merchant-wallet google-client-id facebook-app-id
                 pera-sdk-url algosdk-url]} (:config st)]
     (page-shell
-      {:title "Flourish Studio — Merchant Backend"
+      {:title "dao.commerce Studio — Merchant Backend"
        :token token
        :base-path "/admin"
        :network network
