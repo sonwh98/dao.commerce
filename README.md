@@ -1,16 +1,19 @@
 # dao.commerce (Flourish — Baked by Generations)
 
-An online-only artisan bakery and flexible e-commerce web application built on **`dao.star`** (Mode 1 `yin.vm` continuations + Datastar SSE) and **`dao.space` + `dao.jing`**, with **Algorand Pera Wallet Connect** for customer & merchant authentication and on-chain payment.
+A stream-native artisan bakery and flexible e-commerce web application built on **`dao.star`** (`yin.vm` continuations + Datastar SSE), **`dao.stream`**, and **`dao.space` + `dao.jing`**, with **Google OAuth 2.0**, **Facebook Login**, and **Algorand Pera Wallet Connect**.
 
 Crafted in Saigon and delivered chilled to misty **Da Lat, Vietnam**—designed for artisan breads, wholesome heritage grains, pantry goods, workshops, and subscriptions.
 
 ## Features
 
-- **Responsive Da Lat & Wholesome Grain Storefront (`/`)**: Works smoothly across mobile and desktop screens with category filtering, search, item detail pages, live basket, and Da Lat delivery zone selection (`Xuan Truong`, `Ward 1`, `Ward 3`, `Tuyen Lam Lake`, `Ward 8 & 9`, `Saigon Pickup`).
-- **Algorand Pera Wallet Connect Account & Checkout**: Customers connect their Pera Wallet as their account (no passwords), sign real Algorand payment transactions (`algosdk` + `@perawallet/connect`), submit orders, and track order history under **My Orders**.
-- **Merchant Backend (`/admin`)**: Protected by Pera Wallet Connect login. View incoming customer orders, advance fulfillment statuses (`paid` → `baking` → `in-transit` → `delivered`), toggle visibility, and add new products or services that appear immediately on the storefront.
-- **Flexible E-Commerce Catalog**: Supports breads, pastries, wholesome grains/flours, pantry goods, merchandise, and services/subscriptions.
-- **`dao.space` + `dao.jing` Storage**: Uses `dao.jing.mem` in development/tests and `dao.space.dht` (`dao.jing.dht`) in production with Datalog queries (`dao.space.query/q`) and `dao.space.transact/prepare-tx`.
+- **Stream-Native Architecture**: Authoritative state lives in append-only `dao.stream` logs (`:catalog`, `:inventory`, `:orders`). Peer interpreters independently materialize the HTML catalog/inventory view (`dao.commerce.catalog-view`) and the `dao.space` + `dao.jing` covered B-tree index (`dao.commerce.indexer`).
+- **Real Multi-Provider Login & Logout**: Click **Login** to sign in via **Google OAuth 2.0** (Google Identity Services), **Facebook Login** (Facebook JS SDK), or **Algorand Pera Wallet Connect**. Google and Facebook access tokens are verified server-side against Google UserInfo / Facebook Graph API before establishing a session. **Login** switches to **Logout** while authenticated.
+- **15-Minute Idle Auto-Logout (`yin.vm.debruijn.register`)**: Client-side auth and inactivity tracking are written in Clojure (`src/cljc/dao/commerce/client_program.cljc`), compiled to **`yin.vm.debruijn.register`** bytecode, and executed in the browser via `src/cljs/dao/commerce/browser.cljs` (`resources/public/js/flourish-client.js`). Sessions automatically sign out after 15 minutes of inactivity.
+- **Reactive Role-Based UI (Guest vs. Customer vs. Admin)**:
+  - **Guest**: Clean storefront (`Shop`, `Basket`, `Login`).
+  - **Customer**: Customer banner, `Order History` navigation, `Customer` badge, and `Logout`.
+  - **Admin**: Reactive **Admin Mode** banner with live metrics, `Manage Orders`, `Manage Catalog`, and `+ Add Offering` controls right in the storefront (matched against `FLOURISH_ADMIN_WALLETS` or `FLOURISH_ADMIN_EMAILS`).
+- **`dao.space` + `dao.jing` Storage**: Uses `dao.jing.mem` in development/tests and `dao.space.dht` (`dao.jing.dht`) in production with Datalog queries (`dao.space.query/q`).
 
 ## Logo Asset
 
@@ -20,7 +23,7 @@ Place your original `flourish.jpg` logo at:
 resources/public/images/flourish.jpg
 ```
 
-Until `flourish.jpg` is placed there, the UI automatically falls back to the bundled doily emblem at `resources/public/images/flourish-emblem.svg`.
+Until `flourish.jpg` is placed there, the UI automatically falls back to the bundled emblem at `resources/public/images/flourish-emblem.svg`.
 
 ## Prerequisites & Running
 
@@ -30,15 +33,25 @@ Dependencies (`java`, `babashka`, `clojure`) are pinned in `mise.toml`:
 mise install
 ```
 
+### Build the Browser `yin.vm.debruijn.register` Client Bundle
+
+```sh
+clojure -M:cljs -m shadow.cljs.devtools.cli release client
+```
+
+This compiles `src/cljs/dao/commerce/browser.cljs` + `src/cljc/dao/commerce/client_program.cljc` into `resources/public/js/flourish-client.js`.
+
 ### Run in Development (`dao.jing.mem`)
 
 ```sh
+FLOURISH_GOOGLE_CLIENT_ID="your-google-client-id.apps.googleusercontent.com" \
+FLOURISH_FACEBOOK_APP_ID="your-meta-app-id" \
 bb run
 ```
 
 Open:
-- **Storefront**: http://localhost:3000/
-- **Merchant Backend**: http://localhost:3000/admin
+- **Storefront (Reactive Guest / Customer / Admin)**: http://localhost:3000/
+- **Standalone Merchant Backend**: http://localhost:3000/admin
 
 ### Run Tests
 
@@ -52,9 +65,12 @@ bb test
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP server port |
 | `HOST` | `0.0.0.0` | HTTP bind host |
+| `FLOURISH_GOOGLE_CLIENT_ID` | *(unset)* | Google OAuth 2.0 Web Client ID (required for Google login) |
+| `FLOURISH_FACEBOOK_APP_ID` | *(unset)* | Meta / Facebook App ID (required for Facebook login) |
+| `FLOURISH_ADMIN_EMAILS` | `admin@flourish.vn` | Comma-separated emails granted reactive Admin UI on `/` |
+| `FLOURISH_ADMIN_WALLETS` | *(empty)* | Comma-separated Algorand addresses granted Admin access |
 | `FLOURISH_ALGO_NETWORK` | `testnet` | Algorand network (`testnet` or `mainnet`) |
 | `FLOURISH_MERCHANT_WALLET` | *(placeholder TestNet address)* | Algorand wallet receiving customer payments |
-| `FLOURISH_ADMIN_WALLETS` | *(empty = dev open)* | Comma-separated Algorand addresses allowed into `/admin` |
 | `FLOURISH_STORE_MODE` | `mem` | `mem` (`dao.jing.mem`) for dev or `dht` (`dao.space.dht`) for production |
 | `FLOURISH_DATA_DIR` | `target/flourish-dht` | Durable local directory in `dht` mode |
 | `FLOURISH_DHT_PORT` | `4240` | UDP port in `dht` mode |

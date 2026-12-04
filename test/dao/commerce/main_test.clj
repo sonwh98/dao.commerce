@@ -127,9 +127,21 @@
           (store/close! st))))))
 
 (deftest login-modal-and-reactive-role-ui-test
-  (testing "storefront removes My Orders and Merchant buttons, replaces Connect Pera Wallet with Login, switches to Logout, and reacts to customer vs admin"
-    (let [site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}
-                                    :clock-fn (constantly 1700000001000)})
+  (testing "storefront removes My Orders and Merchant buttons, replaces Connect Pera Wallet with Login, verifies real OAuth tokens server-side, switches to Logout, and reacts to customer vs admin"
+    (let [stub-verifier (fn [provider tok]
+                          (cond
+                            (and (= provider "google") (= tok "valid-google-customer-token"))
+                            {:provider "google" :name "Minh Tran" :email "minh@example.com"}
+
+                            (and (= provider "facebook") (= tok "valid-fb-admin-token"))
+                            {:provider "facebook" :name "Sonny Admin" :email "admin@flourish.vn"}
+
+                            :else
+                            (throw (ex-info "Invalid OAuth token"
+                                            {:reason "Invalid or expired OAuth token."}))))
+          site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}
+                                    :clock-fn (constantly 1700000001000)
+                                    :oauth-verifier stub-verifier})
           shop-boundary (get-in site [:shop :boundary])
           step! (:step! site)]
       (try
@@ -139,10 +151,11 @@
           (is (= 200 (get-in @begin-resp [0 0])))
           (let [html (second @begin-resp)
                 tok0 (extract-token html)]
-            ;; Guest header & modal assertions
+            ;; Guest header & modal assertions (no fake dev form)
             (is (not (str/includes? html ">My Orders<")))
             (is (not (str/includes? html ">Merchant<")))
             (is (not (str/includes? html "Connect Pera Wallet")))
+            (is (not (str/includes? html "social-dev-form")))
             (is (str/includes? html ">Login<"))
             (is (str/includes? html "id=\"login-modal\""))
             (is (str/includes? html "Continue with Google"))
@@ -153,69 +166,82 @@
 
             (let [sub-resp (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
               (step! 30)
-              ;; 1. Customer logs in with Google
+              ;; 0. Forged / invalid Google token is rejected server-side
               (boundary-request! shop-boundary
                                  {:method :post :path (str "/k/" tok0)
                                   :body (json/write-str {:act "social-login"
                                                          :provider "google"
-                                                         :userName "Minh Tran"
-                                                         :userEmail "minh@example.com"})})
-              (step! 40)
-              (let [cust-frame (peek @sub-resp)
-                    tok1 (extract-token cust-frame)]
-                (is (str/includes? cust-frame "data-role=\"customer\""))
-                (is (str/includes? cust-frame ">Logout<"))
-                (is (not (str/includes? cust-frame ">Login<")))
-                (is (str/includes? cust-frame "Google · Minh Tran"))
-                (is (str/includes? cust-frame "Order History"))
-                (is (not (str/includes? cust-frame "Manage Catalog")))
+                                                         :accessToken "forged-token"})})
+              (step! 35)
+              (step! 38)
+              (let [rej-frame (peek @sub-resp)
+                    tok0b (extract-token rej-frame)]
+                (is (str/includes? rej-frame "data-role=\"guest\""))
+                (is (str/includes? rej-frame "Invalid or expired OAuth token"))
 
-                ;; 2. Logout switches back to Login and guest view
+                ;; 1. Customer logs in with verified Google OAuth token
                 (boundary-request! shop-boundary
-                                   {:method :post :path (str "/k/" tok1)
-                                    :body (json/write-str {:act "logout"})})
-                (step! 50)
-                (let [guest-frame (peek @sub-resp)
-                      tok2 (extract-token guest-frame)]
-                  (is (str/includes? guest-frame "data-role=\"guest\""))
-                  (is (str/includes? guest-frame ">Login<"))
-                  (is (not (str/includes? guest-frame ">Logout<")))
+                                   {:method :post :path (str "/k/" tok0b)
+                                    :body (json/write-str {:act "social-login"
+                                                           :provider "google"
+                                                           :accessToken "valid-google-customer-token"})})
+                (step! 40)
+                (step! 45)
+                (let [cust-frame (peek @sub-resp)
+                      tok1 (extract-token cust-frame)]
+                  (is (str/includes? cust-frame "data-role=\"customer\""))
+                  (is (str/includes? cust-frame ">Logout<"))
+                  (is (not (str/includes? cust-frame ">Login<")))
+                  (is (str/includes? cust-frame "Google · Minh Tran"))
+                  (is (str/includes? cust-frame "Order History"))
+                  (is (not (str/includes? cust-frame "Manage Catalog")))
 
-                  ;; 3. Admin logs in with Facebook using admin email -> UI reacts to Admin mode
+                  ;; 2. Logout switches back to Login and guest view
                   (boundary-request! shop-boundary
-                                     {:method :post :path (str "/k/" tok2)
-                                      :body (json/write-str {:act "social-login"
-                                                             :provider "facebook"
-                                                             :userName "Sonny Admin"
-                                                             :userEmail "admin@flourish.vn"})})
-                  (step! 60)
-                  (let [admin-frame (peek @sub-resp)
-                        tok3 (extract-token admin-frame)]
-                    (is (str/includes? admin-frame "data-role=\"admin\""))
-                    (is (str/includes? admin-frame "Admin Mode"))
-                    (is (str/includes? admin-frame "Manage Orders"))
-                    (is (str/includes? admin-frame "Manage Catalog"))
-                    (is (str/includes? admin-frame ">Logout<"))
+                                     {:method :post :path (str "/k/" tok1)
+                                      :body (json/write-str {:act "logout"})})
+                  (step! 50)
+                  (let [guest-frame (peek @sub-resp)
+                        tok2 (extract-token guest-frame)]
+                    (is (str/includes? guest-frame "data-role=\"guest\""))
+                    (is (str/includes? guest-frame ">Login<"))
+                    (is (not (str/includes? guest-frame ">Logout<")))
 
-                    ;; 4. Admin can execute reactive stock batch directly from storefront
+                    ;; 3. Admin logs in with verified Facebook OAuth token -> UI reacts to Admin mode
                     (boundary-request! shop-boundary
-                                       {:method :post :path (str "/k/" tok3)
-                                        :body (json/write-str {:act "admin-add-stock"
-                                                               :arg "highland-country-sourdough"})})
-                    (step! 70)
-                    (step! 80)
-                    (is (= 17 (store/stock-for (:store site) "highland-country-sourdough")))
+                                       {:method :post :path (str "/k/" tok2)
+                                        :body (json/write-str {:act "social-login"
+                                                               :provider "facebook"
+                                                               :accessToken "valid-fb-admin-token"})})
+                    (step! 60)
+                    (step! 65)
+                    (let [admin-frame (peek @sub-resp)
+                          tok3 (extract-token admin-frame)]
+                      (is (str/includes? admin-frame "data-role=\"admin\""))
+                      (is (str/includes? admin-frame "Admin Mode"))
+                      (is (str/includes? admin-frame "Manage Orders"))
+                      (is (str/includes? admin-frame "Manage Catalog"))
+                      (is (str/includes? admin-frame ">Logout<"))
 
-                    ;; 5. Idle auto-logout reverts admin back to guest with Login button
-                    (let [tok4 (extract-token (peek @sub-resp))]
+                      ;; 4. Admin can execute reactive stock batch directly from storefront
                       (boundary-request! shop-boundary
-                                         {:method :post :path (str "/k/" tok4)
-                                          :body (json/write-str {:act "idle-logout"})})
-                      (step! 90)
-                      (let [idle-frame (peek @sub-resp)]
-                        (is (str/includes? idle-frame "data-role=\"guest\""))
-                        (is (str/includes? idle-frame ">Login<"))
-                        (is (str/includes? idle-frame "15 minutes of inactivity"))))))))))
+                                         {:method :post :path (str "/k/" tok3)
+                                          :body (json/write-str {:act "admin-add-stock"
+                                                                 :arg "highland-country-sourdough"})})
+                      (step! 70)
+                      (step! 80)
+                      (is (= 17 (store/stock-for (:store site) "highland-country-sourdough")))
+
+                      ;; 5. Idle auto-logout reverts admin back to guest with Login button
+                      (let [tok4 (extract-token (peek @sub-resp))]
+                        (boundary-request! shop-boundary
+                                           {:method :post :path (str "/k/" tok4)
+                                            :body (json/write-str {:act "idle-logout"})})
+                        (step! 90)
+                        (let [idle-frame (peek @sub-resp)]
+                          (is (str/includes? idle-frame "data-role=\"guest\""))
+                          (is (str/includes? idle-frame ">Login<"))
+                          (is (str/includes? idle-frame "15 minutes of inactivity")))))))))))
         (finally
           ((:stop! site)))))))
 

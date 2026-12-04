@@ -60,15 +60,18 @@
                      n (get ev :name "")
                      e (get ev :email "")
                      w (get ev :wallet "")
+                     tok (get ev :token "")
                      eff (assoc
                            (assoc
                              (assoc
                                (assoc
-                                 (assoc {} :op "sync-login")
-                                 :provider p)
-                               :name n)
-                             :email e)
-                           :wallet w)]
+                                 (assoc
+                                   (assoc {} :op "sync-login")
+                                   :provider p)
+                                 :name n)
+                               :email e)
+                             :wallet w)
+                           :token tok)]
                  (do
                    (stream/put! out
                      (assoc

@@ -209,7 +209,7 @@
 (defn assemble-site
   "Assemble the complete Flourish site (store, storefront, admin, effects) without
    binding a socket — ideal for deterministic in-memory tests."
-  [{:keys [store-opts timing clock-fn]
+  [{:keys [store-opts timing clock-fn oauth-verifier]
     :or {store-opts {}
          clock-fn (fn [] #?(:clj (System/currentTimeMillis) :default 1))}}]
   (let [st (store/create-store store-opts)
@@ -225,10 +225,11 @@
                  :project-fn #(view/admin-project st %1 %2)
                  :subscribe-expired-fn #(view/expired-sse "flourish-admin" "/admin")
                  :timing timing})
-        fx (effects/make-effects {:shop-driver (:driver shop)
-                                  :admin-driver (:driver admin)
-                                  :store st
-                                  :clock-fn clock-fn})]
+        fx (effects/make-effects (cond-> {:shop-driver (:driver shop)
+                                          :admin-driver (:driver admin)
+                                          :store st
+                                          :clock-fn clock-fn}
+                                   oauth-verifier (assoc :oauth-verifier oauth-verifier)))]
     {:store st
      :shop shop
      :admin admin

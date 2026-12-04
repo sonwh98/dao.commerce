@@ -55,58 +55,67 @@
                       (do
                         (emit page wallet auth cart category search selected "error" (get s :admin-rejected) nil)
                         (lp page wallet auth cart category search selected))
-                      (if (= a "nav")
-                        (do
-                          (emit arg wallet auth cart category search nil "" "" nil)
-                          (lp arg wallet auth cart category search nil))
-                        (if (= a "category")
+                      (if (get s :auth-verified)
+                        (let [au (get s :auth-verified)]
                           (do
-                            (emit "catalog" wallet auth cart arg search nil "" "" nil)
-                            (lp "catalog" wallet auth cart arg search nil))
-                          (if (= a "search")
+                            (emit page wallet au cart category search selected "success" "Signed in." nil)
+                            (lp page wallet au cart category search selected)))
+                        (if (get s :auth-rejected)
+                          (do
+                            (emit page wallet nil cart category search selected "error" (get s :auth-rejected) nil)
+                            (lp page wallet nil cart category search selected))
+                          (if (= a "nav")
                             (do
-                              (emit "catalog" wallet auth cart category (get s :q) nil "" "" nil)
-                              (lp "catalog" wallet auth cart category (get s :q) nil))
-                            (if (= a "item")
+                              (emit arg wallet auth cart category search nil "" "" nil)
+                              (lp arg wallet auth cart category search nil))
+                            (if (= a "category")
                               (do
-                                (emit "item" wallet auth cart category search arg "" "" nil)
-                                (lp "item" wallet auth cart category search arg))
-                              (if (= a "add")
-                                (let [c (assoc cart arg (+ 1 (get cart arg 0)))]
+                                (emit "catalog" wallet auth cart arg search nil "" "" nil)
+                                (lp "catalog" wallet auth cart arg search nil))
+                              (if (= a "search")
+                                (do
+                                  (emit "catalog" wallet auth cart category (get s :q) nil "" "" nil)
+                                  (lp "catalog" wallet auth cart category (get s :q) nil))
+                                (if (= a "item")
                                   (do
-                                    (emit page wallet auth c category search selected "success" "Added to your basket." nil)
-                                    (lp page wallet auth c category search selected)))
-                                (if (= a "dec")
-                                  (let [cur (get cart arg 0)
-                                        nxt (if (> cur 1) (- cur 1) 0)
-                                        c (assoc cart arg nxt)]
-                                    (do
-                                      (emit page wallet auth c category search selected "" "" nil)
-                                      (lp page wallet auth c category search selected)))
-                                  (if (= a "remove")
-                                    (let [c (assoc cart arg 0)]
+                                    (emit "item" wallet auth cart category search arg "" "" nil)
+                                    (lp "item" wallet auth cart category search arg))
+                                  (if (= a "add")
+                                    (let [c (assoc cart arg (+ 1 (get cart arg 0)))]
                                       (do
-                                        (emit page wallet auth c category search selected "" "" nil)
+                                        (emit page wallet auth c category search selected "success" "Added to your basket." nil)
                                         (lp page wallet auth c category search selected)))
-                                    (if (= a "clear-cart")
-                                      (do
-                                        (emit page wallet auth {} category search selected "" "" nil)
-                                        (lp page wallet auth {} category search selected))
-                                      (if (= a "wallet-connect")
-                                        (let [w (get s :wallet)
-                                              au (if auth auth (assoc {} :provider "pera"))]
+                                    (if (= a "dec")
+                                      (let [cur (get cart arg 0)
+                                            nxt (if (> cur 1) (- cur 1) 0)
+                                            c (assoc cart arg nxt)]
+                                        (do
+                                          (emit page wallet auth c category search selected "" "" nil)
+                                          (lp page wallet auth c category search selected)))
+                                      (if (= a "remove")
+                                        (let [c (assoc cart arg 0)]
                                           (do
-                                            (emit page w au cart category search selected "success" "Signed in with Pera Wallet." nil)
-                                            (lp page w au cart category search selected)))
-                                        (if (= a "social-login")
-                                          (let [au (assoc
-                                                     (assoc
-                                                       (assoc {} :provider (get s :provider))
-                                                       :name (get s :userName))
-                                                     :email (get s :userEmail))]
-                                            (do
-                                              (emit page wallet au cart category search selected "success" "Signed in." nil)
-                                              (lp page wallet au cart category search selected)))
+                                            (emit page wallet auth c category search selected "" "" nil)
+                                            (lp page wallet auth c category search selected)))
+                                        (if (= a "clear-cart")
+                                          (do
+                                            (emit page wallet auth {} category search selected "" "" nil)
+                                            (lp page wallet auth {} category search selected))
+                                          (if (= a "wallet-connect")
+                                            (let [w (get s :wallet)
+                                                  au (if auth auth (assoc {} :provider "pera"))]
+                                              (do
+                                                (emit page w au cart category search selected "success" "Signed in with Pera Wallet." nil)
+                                                (lp page w au cart category search selected)))
+                                            (if (= a "social-login")
+                                              (let [eff (assoc
+                                                          (assoc
+                                                            (assoc {} :op "verify-social-login")
+                                                            :provider (get s :provider))
+                                                          :access-token (get s :accessToken))]
+                                                (do
+                                                  (emit page wallet auth cart category search selected "" "Verifying sign-in..." eff)
+                                                  (lp page wallet auth cart category search selected)))
                                           (if (= a "idle-logout")
                                             (do
                                               (emit "catalog" nil nil cart category search nil "" "Signed out after 15 minutes of inactivity." nil)
@@ -212,7 +221,7 @@
                                                               (lp page w auth cart category search selected)))
                                                           (do
                                                             (emit page wallet auth cart category search selected "" "" nil)
-                                                            (lp page wallet auth cart category search selected)))))))))))))))))))))))))))
+                                                            (lp page wallet auth cart category search selected)))))))))))))))))))))))))))))
         (emit "catalog" nil nil {} "" "" nil "" "" nil)
         (lp "catalog" nil nil {} "" "" nil)))])
 

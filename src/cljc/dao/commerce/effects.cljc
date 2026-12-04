@@ -1,23 +1,86 @@
 (ns dao.commerce.effects
   "Stepped peer effects interpreter for Flourish.
    Observes each shop and admin session's `vm-out` medium with its own cursor,
-   validates wallet authorization and domain payloads, executes dao.space +
-   dao.jing transactions via `dao.commerce.store`, and appends confirmation events back
-   to the session's routed input medium. Zero hidden threads or global state."
+   verifies Google/Facebook OAuth tokens and Algorand wallet authorization,
+   executes dao.space + dao.jing transactions via `dao.commerce.store`, and
+   appends confirmation events back to the session's routed input medium.
+   Zero hidden threads or global state."
   (:require [dao.commerce.store :as store]
             [clojure.data.json :as json]
+            [clojure.string :as str]
             [dao.star.driver :as driver]
             [dao.star.lease :as lease]
-            [dao.stream :as stream]))
+            [dao.stream :as stream])
+  #?(:clj (:import [java.net URI URLEncoder]
+                   [java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers]
+                   [java.time Duration])))
+
+#?(:clj
+   (defn- http-get-json
+     [url headers]
+     (let [client (-> (HttpClient/newBuilder)
+                      (.connectTimeout (Duration/ofSeconds 5))
+                      (.build))
+           builder (reduce (fn [^java.net.http.HttpRequest$Builder b [k v]]
+                             (.header b (str k) (str v)))
+                           (-> (HttpRequest/newBuilder (URI/create url))
+                               (.timeout (Duration/ofSeconds 8))
+                               (.GET))
+                           headers)
+           resp (.send client (.build builder) (HttpResponse$BodyHandlers/ofString))]
+       (when (= 200 (.statusCode resp))
+         (json/read-str (.body resp) :key-fn keyword)))))
+
+(defn verify-oauth-token
+  "Verify a real Google or Facebook OAuth 2.0 access token against the
+   provider's UserInfo / Graph API endpoint. Returns `{:provider :name :email}`
+   on success or throws `ex-info` on failure."
+  [provider access-token]
+  (let [p (some-> provider str str/trim str/lower-case)
+        tok (some-> access-token str str/trim)]
+    (when (str/blank? tok)
+      (throw (ex-info "Missing OAuth access token"
+                      {:reason "Missing OAuth access token. Please sign in again."})))
+    #?(:clj
+       (case p
+         "google"
+         (let [profile (http-get-json "https://www.googleapis.com/oauth2/v3/userinfo"
+                                      {"Authorization" (str "Bearer " tok)})]
+           (when-not (and (map? profile) (or (:sub profile) (:email profile)))
+             (throw (ex-info "Invalid Google access token"
+                             {:reason "Google session could not be verified. Please sign in again."})))
+           {:provider "google"
+            :name (or (:name profile) (:email profile) "Google User")
+            :email (or (:email profile) "")})
+
+         "facebook"
+         (let [encoded (URLEncoder/encode tok "UTF-8")
+               profile (http-get-json
+                         (str "https://graph.facebook.com/me?fields=id,name,email&access_token=" encoded)
+                         {})]
+           (when-not (and (map? profile) (:id profile))
+             (throw (ex-info "Invalid Facebook access token"
+                             {:reason "Facebook session could not be verified. Please sign in again."})))
+           {:provider "facebook"
+            :name (or (:name profile) (:email profile) "Facebook User")
+            :email (or (:email profile) "")})
+
+         (throw (ex-info "Unsupported OAuth provider"
+                         {:reason "Unsupported login provider."})))
+       :default
+       (throw (ex-info "OAuth verification requires JVM HTTP client"
+                       {:reason "OAuth verification unavailable on this host."})))))
 
 (defn make-effects
   "Construct an explicit effects interpreter handle."
-  [{:keys [shop-driver admin-driver store clock-fn]
-    :or {clock-fn (fn [] #?(:clj (System/currentTimeMillis) :default 1))}}]
+  [{:keys [shop-driver admin-driver store clock-fn oauth-verifier]
+    :or {clock-fn (fn [] #?(:clj (System/currentTimeMillis) :default 1))
+         oauth-verifier verify-oauth-token}}]
   {:shop-driver shop-driver
    :admin-driver admin-driver
    :store store
    :clock-fn clock-fn
+   :oauth-verifier oauth-verifier
    :cursors (atom {:shop {} :admin {}})})
 
 (defn- send-confirm!
@@ -33,9 +96,18 @@
                :http/body (json/write-str payload)}})))
 
 (defn- handle-shop-effect
-  [st clock-fn effect]
+  [st clock-fn oauth-verifier effect]
   (try
     (case (:op effect)
+      "verify-social-login"
+      (try
+        (let [verified (oauth-verifier (:provider effect) (:access-token effect))]
+          {:auth-verified verified})
+        (catch #?(:clj clojure.lang.ExceptionInfo :default Exception) e
+          {:auth-rejected (or (:reason (ex-data e)) (.getMessage e))})
+        (catch #?(:clj Throwable :default Exception) e
+          {:auth-rejected (str "Sign-in verification failed: " (.getMessage e))}))
+
       "create-order"
       (let [oid (store/create-order! st (assoc effect :now-ms (clock-fn)))]
         {:order-saved oid})
@@ -113,7 +185,8 @@
   "One explicit pass of the effects interpreter."
   [fx]
   (let [st (:store fx)
-        clock-fn (:clock-fn fx)]
-    (drain-driver! fx :shop (:shop-driver fx) #(handle-shop-effect st clock-fn %))
+        clock-fn (:clock-fn fx)
+        oauth-verifier (:oauth-verifier fx)]
+    (drain-driver! fx :shop (:shop-driver fx) #(handle-shop-effect st clock-fn oauth-verifier %))
     (drain-driver! fx :admin (:admin-driver fx) #(handle-admin-effect st %))
     fx))

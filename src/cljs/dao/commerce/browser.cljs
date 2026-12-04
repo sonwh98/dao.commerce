@@ -2,8 +2,8 @@
   "Browser host for Flourish (`dao.commerce`).
    Runs `dao.commerce.client-program` inside `yin.vm.debruijn.register` in the
    browser and interprets its emitted stream effects into DOM updates,
-   Google/Facebook/Pera Wallet Connect flows, 15-minute idle auto-logout, and
-   Datastar POST `/k/<token>` signals."
+   real Google OAuth 2.0, real Facebook Login, real Pera Wallet Connect,
+   15-minute idle auto-logout, and Datastar POST `/k/<token>` signals."
   (:require [clojure.string :as str]
             [dao.commerce.client-program :as client-program]
             [dao.star.lease :as lease]
@@ -29,7 +29,9 @@
          :out-cursor nil
          :pera-wallet nil
          :connected-address nil
-         :dev-provider nil
+         :active-provider nil
+         :active-token nil
+         :fb-inited? false
          :last-activity-dispatch 0}))
 
 (defn- ring!
@@ -85,11 +87,7 @@
   []
   (when-let [^js modal (.getElementById js/document "login-modal")]
     (set! (.. modal -style -display) "flex"))
-  (set-modal-error! "")
-  (when-let [^js providers (.getElementById js/document "login-providers")]
-    (set! (.. providers -style -display) "flex"))
-  (when-let [^js dev-form (.getElementById js/document "social-dev-form")]
-    (set! (.. dev-form -style -display) "none")))
+  (set-modal-error! ""))
 
 (defn- hide-modal!
   []
@@ -111,11 +109,30 @@
       (js->clj (js/JSON.parse raw) :keywordize-keys true))
     (catch :default _ nil)))
 
-(defn- disconnect-pera-sdk!
+(defn- disconnect-providers!
   []
-  (let [^js pw (:pera-wallet @runtime-state)]
-    (swap! runtime-state assoc :connected-address nil)
+  (let [{:keys [pera-wallet active-provider active-token]} @runtime-state
+        ^js pw pera-wallet]
+    (swap! runtime-state assoc
+           :connected-address nil
+           :active-provider nil
+           :active-token nil)
     (try (.removeItem js/localStorage wallet-storage-key) (catch :default _ nil))
+    ;; Revoke Google token if signed in via Google
+    (when (and (= active-provider "google") (not (str/blank? active-token)))
+      (try
+        (when-let [^js g (.-google js/window)]
+          (when-let [^js accts (.-accounts g)]
+            (when-let [^js oauth2 (.-oauth2 accts)]
+              (.revoke oauth2 active-token (fn [] nil)))))
+        (catch :default _ nil)))
+    ;; Logout Facebook SDK session if signed in via Facebook
+    (when (= active-provider "facebook")
+      (try
+        (when-let [^js fb (.-FB js/window)]
+          (.logout fb (fn [] nil)))
+        (catch :default _ nil)))
+    ;; Disconnect Pera Wallet if connected
     (if pw
       (-> (.disconnect pw) (.catch (fn [_] nil)))
       (js/Promise.resolve nil))))
@@ -131,9 +148,13 @@
       (hide-modal!)
 
       "sync-login"
-      (let [{:keys [provider name email wallet]} eff]
+      (let [{:keys [provider name email wallet token]} eff]
         (hide-modal!)
-        (save-auth! {:provider provider :name name :email email :wallet wallet
+        (swap! runtime-state assoc
+               :active-provider provider
+               :active-token token)
+        (save-auth! {:provider provider :name name :email email
+                     :wallet wallet :token token
                      :lastActive (js/Date.now)})
         (if (= provider "pera")
           (do
@@ -142,6 +163,7 @@
             (post-signals! {:act "wallet-connect" :wallet wallet}))
           (post-signals! {:act "social-login"
                           :provider provider
+                          :accessToken token
                           :userName name
                           :userEmail email})))
 
@@ -149,14 +171,14 @@
       (do
         (hide-modal!)
         (save-auth! nil)
-        (-> (disconnect-pera-sdk!)
+        (-> (disconnect-providers!)
             (.then (fn [_] (post-signals! {:act "logout"})))))
 
       "idle-logout"
       (do
         (hide-modal!)
         (save-auth! nil)
-        (-> (disconnect-pera-sdk!)
+        (-> (disconnect-providers!)
             (.then (fn [_]
                      (set-status-banner! (or (:reason eff) "Signed out after 15 minutes of inactivity."))
                      (post-signals! {:act "idle-logout"})))))
@@ -178,7 +200,7 @@
           (execute-effect! (:effect out-msg)))))))
 
 ;; ---------------------------------------------------------------------------
-;; Provider Integrations (Google, Facebook, Pera Wallet Connect)
+;; Real Provider Integrations (Google OAuth 2.0, Facebook Login, Pera Wallet)
 ;; ---------------------------------------------------------------------------
 
 (defn- import-module
@@ -198,22 +220,6 @@
                    (swap! runtime-state assoc :pera-wallet pw)
                    pw))))))
 
-(defn- open-dev-social-form!
-  [provider]
-  (swap! runtime-state assoc :dev-provider provider)
-  (when-let [^js providers (.getElementById js/document "login-providers")]
-    (set! (.. providers -style -display) "none"))
-  (when-let [^js dev-form (.getElementById js/document "social-dev-form")]
-    (set! (.. dev-form -style -display) "block"))
-  (when-let [^js hint (.getElementById js/document "social-dev-hint")]
-    (set! (.-textContent hint)
-          (str "Continue with " (str/capitalize provider)
-               " (dev mode — set FLOURISH_" (str/upper-case provider)
-               (if (= provider "google") "_CLIENT_ID" "_APP_ID")
-               " for live OAuth).")))
-  (when-let [^js name-el (.getElementById js/document "social-name")]
-    (.focus name-el)))
-
 (defn- load-external-script!
   [src]
   (js/Promise.
@@ -223,67 +229,112 @@
         (let [^js s (.createElement js/document "script")]
           (set! (.-src s) src)
           (set! (.-async s) true)
+          (set! (.-defer s) true)
           (set! (.-onload s) (fn [] (resolve true)))
           (set! (.-onerror s) (fn [e] (reject e)))
           (.appendChild (.-head js/document) s))))))
 
-(defn- decode-jwt-payload
-  [jwt]
-  (try
-    (let [part (second (str/split (str jwt) #"\."))
-          padded (-> part (str/replace "-" "+") (str/replace "_" "/"))]
-      (js->clj (js/JSON.parse (js/atob padded)) :keywordize-keys true))
-    (catch :default _ {})))
-
 (defn login-google!
+  "Initiate a real Google OAuth 2.0 popup via Google Identity Services
+   (`google.accounts.oauth2.initTokenClient`), fetch the verified Google profile,
+   and feed the real OAuth token into the `yin.vm.debruijn.register` VM."
   []
   (set-modal-error! "")
-  (let [cid (:google-client-id (get-config))]
+  (let [cid (str/trim (:google-client-id (get-config)))]
     (if (str/blank? cid)
-      (open-dev-social-form! "google")
+      (set-modal-error!
+        "Google login is not configured. Set FLOURISH_GOOGLE_CLIENT_ID to your Google OAuth 2.0 Web Client ID and restart the server.")
       (-> (load-external-script! "https://accounts.google.com/gsi/client")
           (.then (fn [_]
-                   (let [^js g-id (.. js/window -google -accounts -id)]
-                     (.initialize g-id #js {:client_id cid
-                                            :callback (fn [^js resp]
-                                                        (let [claims (decode-jwt-payload (.-credential resp))]
-                                                          (dispatch-vm! {:op "login"
-                                                                         :provider "google"
-                                                                         :name (or (:name claims) "Google User")
-                                                                         :email (or (:email claims) "")
-                                                                         :wallet ""
-                                                                         :now-ms (js/Date.now)})))})
-                     (.prompt g-id))))
+                   (let [^js g (.-google js/window)
+                         ^js accts (when g (.-accounts g))
+                         ^js oauth2 (when accts (.-oauth2 accts))]
+                     (if-not oauth2
+                       (set-modal-error! "Google Identity Services failed to initialize.")
+                       (let [^js client
+                             (.initTokenClient
+                               oauth2
+                               #js {:client_id cid
+                                    :scope "openid email profile"
+                                    :callback
+                                    (fn [^js resp]
+                                      (if (or (nil? resp) (.-error resp) (str/blank? (.-access_token resp)))
+                                        (set-modal-error!
+                                          (str "Google sign-in failed: "
+                                               (or (when resp (.-error_description resp))
+                                                   (when resp (.-error resp))
+                                                   "cancelled")))
+                                        (let [tok (.-access_token resp)]
+                                          (-> (js/fetch "https://www.googleapis.com/oauth2/v3/userinfo"
+                                                        #js {:headers #js {"Authorization" (str "Bearer " tok)}})
+                                              (.then (fn [^js r]
+                                                       (if (.-ok r)
+                                                         (.json r)
+                                                         (js/Promise.reject (js/Error. "Unable to read Google profile")))))
+                                              (.then (fn [^js profile]
+                                                       (dispatch-vm! {:op "login"
+                                                                      :provider "google"
+                                                                      :name (or (.-name profile) "Google User")
+                                                                      :email (or (.-email profile) "")
+                                                                      :token tok
+                                                                      :wallet ""
+                                                                      :now-ms (js/Date.now)})))
+                                              (.catch (fn [^js err]
+                                                        (set-modal-error!
+                                                          (str "Google profile lookup failed: "
+                                                               (or (when err (.-message err)) "network error")))))))))
+                                    :error_callback
+                                    (fn [^js err]
+                                      (let [t (when err (.-type err))]
+                                        (when (not= t "popup_closed")
+                                          (set-modal-error!
+                                            (str "Google sign-in popup error: " (or t "blocked"))))))})]
+                         (.requestAccessToken client #js {:prompt "select_account"}))))))
           (.catch (fn [_]
-                    (set-modal-error! "Could not load Google Sign-In. Falling back to local login.")
-                    (open-dev-social-form! "google")))))))
+                    (set-modal-error! "Could not load Google Identity Services (https://accounts.google.com/gsi/client).")))))))
 
 (defn login-facebook!
+  "Initiate a real Facebook Login dialog via the official Facebook JS SDK,
+   fetch the user's profile via Graph API `/me`, and feed the real access token
+   into the `yin.vm.debruijn.register` VM."
   []
   (set-modal-error! "")
-  (let [app-id (:facebook-app-id (get-config))]
+  (let [app-id (str/trim (:facebook-app-id (get-config)))]
     (if (str/blank? app-id)
-      (open-dev-social-form! "facebook")
+      (set-modal-error!
+        "Facebook login is not configured. Set FLOURISH_FACEBOOK_APP_ID to your Meta App ID and restart the server.")
       (-> (load-external-script! "https://connect.facebook.net/en_US/sdk.js")
           (.then (fn [_]
                    (let [^js fb (.-FB js/window)]
-                     (.init fb #js {:appId app-id :cookie true :xfbml false :version "v19.0"})
-                     (.login fb
-                             (fn [^js resp]
-                               (if (.-authResponse resp)
-                                 (.api fb "/me" #js {:fields "name,email"}
-                                       (fn [^js profile]
-                                         (dispatch-vm! {:op "login"
-                                                        :provider "facebook"
-                                                        :name (or (.-name profile) "Facebook User")
-                                                        :email (or (.-email profile) "")
-                                                        :wallet ""
-                                                        :now-ms (js/Date.now)})))
-                                 (set-modal-error! "Facebook login was cancelled.")))
-                             #js {:scope "public_profile,email"}))))
+                     (if-not fb
+                       (set-modal-error! "Facebook SDK failed to initialize.")
+                       (do
+                         (when-not (:fb-inited? @runtime-state)
+                           (.init fb #js {:appId app-id
+                                          :cookie true
+                                          :xfbml false
+                                          :version "v21.0"})
+                           (swap! runtime-state assoc :fb-inited? true))
+                         (.login fb
+                                 (fn [^js resp]
+                                   (let [^js auth-resp (when resp (.-authResponse resp))
+                                         tok (when auth-resp (.-accessToken auth-resp))]
+                                     (if (str/blank? tok)
+                                       (set-modal-error! "Facebook login was cancelled or not authorized.")
+                                       (.api fb "/me" #js {:fields "id,name,email"}
+                                             (fn [^js profile]
+                                               (if (or (nil? profile) (.-error profile))
+                                                 (set-modal-error! "Could not retrieve Facebook profile.")
+                                                 (dispatch-vm! {:op "login"
+                                                                :provider "facebook"
+                                                                :name (or (.-name profile) "Facebook User")
+                                                                :email (or (.-email profile) "")
+                                                                :token tok
+                                                                :wallet ""
+                                                                :now-ms (js/Date.now)})))))))
+                                 #js {:scope "public_profile,email"}))))))
           (.catch (fn [_]
-                    (set-modal-error! "Could not load Facebook SDK. Falling back to local login.")
-                    (open-dev-social-form! "facebook")))))))
+                    (set-modal-error! "Could not load Facebook Login SDK (https://connect.facebook.net/en_US/sdk.js).")))))))
 
 (defn login-pera!
   []
@@ -302,6 +353,7 @@
                                                :provider "pera"
                                                :name ""
                                                :email ""
+                                               :token ""
                                                :wallet addr
                                                :now-ms (js/Date.now)}))))))))
       (.catch (fn [^js err]
@@ -311,30 +363,6 @@
                   (when-not closed?
                     (set-modal-error! (str "Could not connect to Pera Wallet: "
                                            (or (when err (.-message err)) "cancelled")))))))))
-
-(defn submit-dev-social!
-  []
-  (let [provider (or (:dev-provider @runtime-state) "google")
-        ^js name-el (.getElementById js/document "social-name")
-        ^js email-el (.getElementById js/document "social-email")
-        name-val (str/trim (or (when name-el (.-value name-el)) ""))
-        email-val (str/trim (or (when email-el (.-value email-el)) ""))]
-    (if (str/blank? email-val)
-      (set-modal-error! "Please enter an email address to sign in.")
-      (dispatch-vm! {:op "login"
-                     :provider provider
-                     :name (if (str/blank? name-val) (first (str/split email-val #"@")) name-val)
-                     :email email-val
-                     :wallet ""
-                     :now-ms (js/Date.now)}))))
-
-(defn back-to-providers!
-  []
-  (set-modal-error! "")
-  (when-let [^js providers (.getElementById js/document "login-providers")]
-    (set! (.. providers -style -display) "flex"))
-  (when-let [^js dev-form (.getElementById js/document "social-dev-form")]
-    (set! (.. dev-form -style -display) "none")))
 
 (defn pay-and-submit-order!
   [total-micro-algo summary-text]
@@ -418,15 +446,18 @@
                                         :provider "pera"
                                         :name ""
                                         :email ""
+                                        :token ""
                                         :wallet (aget accounts 0)
                                         :now-ms (js/Date.now)}))))
               (.catch (fn [_] nil)))
-          (dispatch-vm! {:op "login"
-                         :provider (:provider saved)
-                         :name (or (:name saved) "")
-                         :email (or (:email saved) "")
-                         :wallet ""
-                         :now-ms (js/Date.now)}))))))
+          (when-not (str/blank? (:token saved))
+            (dispatch-vm! {:op "login"
+                           :provider (:provider saved)
+                           :name (or (:name saved) "")
+                           :email (or (:email saved) "")
+                           :token (:token saved)
+                           :wallet ""
+                           :now-ms (js/Date.now)})))))))
 
 (defn- wire-activity-and-idle-timer!
   []
@@ -465,8 +496,6 @@
                :loginGoogle login-google!
                :loginFacebook login-facebook!
                :loginPera login-pera!
-               :submitDevSocial submit-dev-social!
-               :backToProviders back-to-providers!
                :logout (fn [] (dispatch-vm! {:op "logout" :now-ms (js/Date.now)}))})
     (set! (.-FlourishPera js/window)
           #js {:connect login-pera!

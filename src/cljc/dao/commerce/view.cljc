@@ -67,19 +67,6 @@
        "<span class=\"provider-icon\" aria-hidden=\"true\">&#9670;</span> Pera Wallet Connect"
        "</button>"
        "</div>"
-       "<div id=\"social-dev-form\" style=\"display:none;\">"
-       "<p id=\"social-dev-hint\" class=\"modal-sub\"></p>"
-       "<div class=\"form-grid\">"
-       "<div class=\"form-field full\"><label for=\"social-name\">Display Name</label>"
-       "<input id=\"social-name\" class=\"input\" type=\"text\" placeholder=\"Minh Tran\"></div>"
-       "<div class=\"form-field full\"><label for=\"social-email\">Email (use admin@flourish.vn for Admin view)</label>"
-       "<input id=\"social-email\" class=\"input\" type=\"email\" placeholder=\"customer@flourish.vn\"></div>"
-       "</div>"
-       "<div style=\"display:flex;gap:0.6rem;margin-top:1rem;\">"
-       "<button type=\"button\" class=\"btn btn-primary\" onclick=\"window.FlourishAuth?.submitDevSocial()\">Sign In</button>"
-       "<button type=\"button\" class=\"btn btn-outline\" onclick=\"window.FlourishAuth?.backToProviders()\">Back</button>"
-       "</div>"
-       "</div>"
        "</div></div>"))
 
 (defn- page-shell

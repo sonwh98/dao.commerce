@@ -72,15 +72,27 @@ Use [`dao.jing.dht`](../datomworld/src/cljc/dao/jing/dht.cljc) (composed through
 
 ---
 
-## 5. Development & Build Commands (`bb.edn`)
+## 5. Client-Side Execution (`yin.vm.debruijn.register` in the Browser)
+
+- **Write client logic in Clojure, not hand-written JS**: Put pure client state machines (such as login modal state and 15-minute idle auto-logout) in `src/cljc/dao/commerce/client_program.cljc` and compile them to **`yin.vm.debruijn.register`** bytecode (`yang.clojure/compile` -> `yin.vm.semantic.linearize/project` -> `yin.vm.semantic.layout/kernel-task`).
+- **Thin ClojureScript Browser Host**: `src/cljs/dao/commerce/browser.cljs` boots the register VM in the browser, feeds DOM/timer/SDK events onto its `in` stream, and interprets emitted `out` effects (real Google OAuth 2.0, real Facebook Login, real Pera Wallet Connect, and Datastar `POST /k/<token>`).
+- **Build Command**: Compile the browser bundle with:
+  ```sh
+  clojure -M:cljs -m shadow.cljs.devtools.cli release client
+  ```
+  Output: `resources/public/js/flourish-client.js`.
+
+---
+
+## 6. Development & Build Commands (`bb.edn`)
 
 - `bb run:jvm` / `bb run` — Run on JVM.
 - `bb run:jolt` / `bb build:jolt` — Run / precompile on Jolt (Chez Scheme).
-- `bb test` — Run the Clojure test suite.
+- `bb test` — Run the Clojure test suite (`dao.commerce.*`).
 - `bb jing:peer --help` — Run a standalone `dao.jing.dht` storage peer.
 - `bb dql --help` — Run Datalog queries over a `dao.jing` store.
 
 ### Code & Portability Guidelines
-- Keep shared application logic in `src/cljc/` so it runs identically on JVM, Jolt, Node.js, and Dart.
+- Keep shared application logic in `src/cljc/dao/commerce/` so it runs identically on JVM, Jolt, Browser/Node.js, and Dart.
 - Confine host-specific listener/clock wiring to `#?(:jolt ... :clj ... :cljs ... :cljd ...)` reader conditionals at the entry point.
-- Write tests first (TDD) and keep pure projections, `dao.space` queries, and `dao.await` programs testable in memory over `dao.jing.mem` and `dao.stream.ringbuffer`.
+- Write tests first (TDD) and keep pure projections, `dao.space` queries, `dao.await` programs, and `yin.vm.debruijn.register` client programs testable in memory over `dao.jing.mem` and `dao.stream.ringbuffer`.
