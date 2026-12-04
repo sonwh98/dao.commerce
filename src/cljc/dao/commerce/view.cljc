@@ -2,8 +2,10 @@
   "Pure HTML and Datastar SSE projections for Flourish.
    The catalog & live inventory HTML is pre-materialized by the independent
    `dao.commerce.catalog-view` stream interpreter; `dao.space` order queries come from
-   the peer `dao.commerce.indexer` interpreter."
+   the peer `dao.commerce.indexer` interpreter.
+   UI reacts to the authenticated user's role (`:guest`, `:customer`, `:admin`)."
   (:require [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.client-program :as client-program]
             [dao.commerce.store :as store]
             [clojure.string :as str]))
 
@@ -40,8 +42,49 @@
        "}}"
        "</script>"))
 
+(defn- login-modal-html
+  []
+  (str "<div id=\"login-modal\" class=\"modal-backdrop\" style=\"display:none;\" "
+       "role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"login-modal-title\" "
+       "onclick=\"if(event.target===this){window.FlourishAuth?.closeModal();}\">"
+       "<div class=\"modal-card\">"
+       "<div class=\"modal-header\">"
+       "<h2 id=\"login-modal-title\">Sign in to Flourish</h2>"
+       "<button type=\"button\" class=\"modal-close\" aria-label=\"Close login dialog\" "
+       "onclick=\"window.FlourishAuth?.closeModal()\">&times;</button>"
+       "</div>"
+       "<p class=\"modal-sub\">Choose how you would like to sign in. Inactive sessions automatically sign out after 15 minutes.</p>"
+       "<div id=\"login-modal-error\" class=\"notice error\" style=\"display:none;\"></div>"
+       "<div id=\"login-providers\" class=\"login-stack\">"
+       "<button type=\"button\" class=\"btn btn-google\" onclick=\"window.FlourishAuth?.loginGoogle()\">"
+       "<span class=\"provider-icon\" aria-hidden=\"true\">G</span> Continue with Google"
+       "</button>"
+       "<button type=\"button\" class=\"btn btn-facebook\" onclick=\"window.FlourishAuth?.loginFacebook()\">"
+       "<span class=\"provider-icon\" aria-hidden=\"true\">f</span> Continue with Facebook"
+       "</button>"
+       "<div class=\"login-divider\"><span>or Web3 wallet</span></div>"
+       "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishAuth?.loginPera()\">"
+       "<span class=\"provider-icon\" aria-hidden=\"true\">&#9670;</span> Pera Wallet Connect"
+       "</button>"
+       "</div>"
+       "<div id=\"social-dev-form\" style=\"display:none;\">"
+       "<p id=\"social-dev-hint\" class=\"modal-sub\"></p>"
+       "<div class=\"form-grid\">"
+       "<div class=\"form-field full\"><label for=\"social-name\">Display Name</label>"
+       "<input id=\"social-name\" class=\"input\" type=\"text\" placeholder=\"Minh Tran\"></div>"
+       "<div class=\"form-field full\"><label for=\"social-email\">Email (use admin@flourish.vn for Admin view)</label>"
+       "<input id=\"social-email\" class=\"input\" type=\"email\" placeholder=\"customer@flourish.vn\"></div>"
+       "</div>"
+       "<div style=\"display:flex;gap:0.6rem;margin-top:1rem;\">"
+       "<button type=\"button\" class=\"btn btn-primary\" onclick=\"window.FlourishAuth?.submitDevSocial()\">Sign In</button>"
+       "<button type=\"button\" class=\"btn btn-outline\" onclick=\"window.FlourishAuth?.backToProviders()\">Back</button>"
+       "</div>"
+       "</div>"
+       "</div></div>"))
+
 (defn- page-shell
-  [{:keys [title token base-path network merchant-wallet pera-sdk-url algosdk-url initial-html]}]
+  [{:keys [title token base-path network merchant-wallet google-client-id facebook-app-id
+           pera-sdk-url algosdk-url initial-html]}]
   (let [sub-url (str base-path "/s/" token)]
     (str "<!doctype html>"
          "<html lang=\"en\">"
@@ -55,13 +98,17 @@
          "<link rel=\"stylesheet\" href=\"/css/flourish.css\">"
          (importmap-html {:pera-sdk-url pera-sdk-url :algosdk-url algosdk-url})
          "<script type=\"module\" src=\"/js/datastar.js\"></script>"
-         "<script type=\"module\" src=\"/js/pera-bridge.js\"></script>"
+         "<script defer src=\"/js/flourish-client.js\"></script>"
          "</head>"
          "<body data-init=\"@get('" (esc sub-url) "', {retry: 'always'})\">"
          "<div id=\"flourish-config\" data-network=\"" (esc network)
          "\" data-merchant-wallet=\"" (esc merchant-wallet)
+         "\" data-google-client-id=\"" (esc (or google-client-id ""))
+         "\" data-facebook-app-id=\"" (esc (or facebook-app-id ""))
+         "\" data-idle-timeout-ms=\"" client-program/default-idle-timeout-ms
          "\" data-base-path=\"" (esc base-path) "\"></div>"
          initial-html
+         (login-modal-html)
          "</body></html>")))
 
 (defn- logo-img
@@ -79,7 +126,7 @@
         "; @post('" base-path "/k/" token "')\"")))
 
 ;; ---------------------------------------------------------------------------
-;; Customer Storefront Projection (/)
+;; Customer & Reactive Admin Storefront Projection (/)
 ;; ---------------------------------------------------------------------------
 
 (defn- cart-summary
@@ -99,78 +146,101 @@
      :total-algo (reduce + 0 (map :line-algo lines))
      :total-vnd (reduce + 0 (map :line-vnd lines))}))
 
-(defn- filter-products
-  [products category search]
-  (let [q-low (str/lower-case (str/trim (str search)))]
-    (->> products
-         (filter (fn [p]
-                   (and (or (str/blank? (str category)) (= category (:category p)))
-                        (or (str/blank? q-low)
-                            (str/includes? (str/lower-case (:name p)) q-low)
-                            (str/includes? (str/lower-case (:description p)) q-low)
-                            (str/includes? (str/lower-case (:ingredients p)) q-low)
-                            (str/includes? (str/lower-case (:kind p)) q-low)))))
-         vec)))
+(defn- user-identity-label
+  [wallet auth]
+  (let [provider (some-> (:provider auth) str str/lower-case)
+        display-name (some-> (:name auth) str str/trim)
+        email (some-> (:email auth) str str/trim)]
+    (cond
+      (and (not (str/blank? display-name)) (not (str/blank? provider)))
+      (str (str/capitalize provider) " · " display-name)
+
+      (and (not (str/blank? email)) (not (str/blank? provider)))
+      (str (str/capitalize provider) " · " email)
+
+      (store/valid-algo-address? wallet)
+      (str "Pera · " (store/short-wallet wallet))
+
+      (not (str/blank? provider))
+      (str/capitalize provider)
+
+      :else "Signed In")))
 
 (defn- shop-header
-  [token {:keys [page wallet]} cart-count]
-  (str "<div class=\"ribbon\">"
-       "<strong>Flourish Online Bakery</strong> · Stone-milled in Saigon, delivered chilled to misty <strong>Da Lat, VN</strong> · Pay with <strong>Algorand Pera Wallet</strong>"
-       "</div>"
-       "<header class=\"site-header\">"
-       "<div class=\"header-inner\">"
-       "<button type=\"button\" class=\"brand\" " (post-action-attr "" token "nav" "catalog") ">"
-       (logo-img "brand-logo" "Flourish Baked by Generations")
-       "<div><div class=\"brand-title\">Flourish</div>"
-       "<div class=\"brand-sub\">Baked by Generations · Saigon &rarr; Da Lat</div></div>"
-       "</button>"
-       "<nav class=\"nav-links\" aria-label=\"Store navigation\">"
-       "<button type=\"button\" class=\"nav-btn" (when (= page "catalog") " active") "\" "
-       (post-action-attr "" token "nav" "catalog") ">Shop</button>"
-       "<button type=\"button\" class=\"nav-btn" (when (= page "cart") " active") "\" "
-       (post-action-attr "" token "nav" "cart") ">Basket "
-       (when (pos? cart-count) (str "<span class=\"cart-badge\">" cart-count "</span>"))
-       "</button>"
-       "<button type=\"button\" class=\"nav-btn" (when (= page "orders") " active") "\" "
-       (post-action-attr "" token "nav" "orders") ">My Orders</button>"
-       "<a class=\"nav-btn\" href=\"/admin\">Merchant</a>"
-       "</nav>"
-       "<div class=\"wallet-bar\">"
-       (if (store/valid-algo-address? wallet)
-         (str "<span class=\"wallet-pill\" title=\"" (esc wallet) "\">&#9679; "
-              (esc (store/short-wallet wallet)) "</span>"
-              "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.FlourishPera?.disconnect()\">Disconnect</button>")
-         "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishPera?.connect()\">Connect Pera Wallet</button>")
-       "</div>"
-       "</div></header>"))
+  [st token {:keys [page wallet auth]} cart-count]
+  (let [role (store/user-role st wallet auth)
+        logged-in? (not= :guest role)
+        role-label (case role :admin "Admin" :customer "Customer" nil)]
+    (str "<div class=\"ribbon\">"
+         "<strong>Flourish Online Bakery</strong> · Stone-milled in Saigon, delivered chilled to misty <strong>Da Lat, VN</strong> · Pay with <strong>Algorand Pera Wallet</strong>"
+         "</div>"
+         "<header class=\"site-header\">"
+         "<div class=\"header-inner\">"
+         "<button type=\"button\" class=\"brand\" " (post-action-attr "" token "nav" "catalog") ">"
+         (logo-img "brand-logo" "Flourish Baked by Generations")
+         "<div><div class=\"brand-title\">Flourish</div>"
+         "<div class=\"brand-sub\">Baked by Generations · Saigon &rarr; Da Lat</div></div>"
+         "</button>"
+         "<nav class=\"nav-links\" aria-label=\"Store navigation\">"
+         "<button type=\"button\" class=\"nav-btn" (when (= page "catalog") " active") "\" "
+         (post-action-attr "" token "nav" "catalog") ">Shop</button>"
+         "<button type=\"button\" class=\"nav-btn" (when (= page "cart") " active") "\" "
+         (post-action-attr "" token "nav" "cart") ">Basket "
+         (when (pos? cart-count) (str "<span class=\"cart-badge\">" cart-count "</span>"))
+         "</button>"
+         (when (= role :customer)
+           (str "<button type=\"button\" class=\"nav-btn" (when (= page "orders") " active") "\" "
+                (post-action-attr "" token "nav" "orders") ">Order History</button>"))
+         (when (= role :admin)
+           (str "<button type=\"button\" class=\"nav-btn" (when (= page "admin-orders") " active") "\" "
+                (post-action-attr "" token "nav" "admin-orders") ">Manage Orders</button>"
+                "<button type=\"button\" class=\"nav-btn" (when (= page "admin-products") " active") "\" "
+                (post-action-attr "" token "nav" "admin-products") ">Manage Catalog</button>"
+                "<button type=\"button\" class=\"nav-btn" (when (= page "admin-add-product") " active") "\" "
+                (post-action-attr "" token "nav" "admin-add-product") ">+ Add Offering</button>"))
+         "</nav>"
+         "<div class=\"wallet-bar\">"
+         (if logged-in?
+           (str "<span class=\"role-badge role-" (name role) "\">" (esc role-label) "</span>"
+                "<span class=\"wallet-pill\" title=\"" (esc (or wallet (:email auth) "")) "\">&#9679; "
+                (esc (user-identity-label wallet auth)) "</span>"
+                "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.FlourishAuth?.logout()\">Logout</button>")
+           "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>")
+         "</div>"
+         "</div></header>")))
 
-(defn- render-product-card
-  [token p]
-  (str "<article class=\"product-card\">"
-       "<div class=\"product-media\">"
-       "<img src=\"" (esc (:image p)) "\" alt=\"" (esc (:name p))
-       "\" onerror=\"this.onerror=null;this.src='/images/" (esc (:slug p)) ".svg';\">"
-       "<span class=\"kind-badge\">" (esc (:kind p)) "</span>"
-       "</div>"
-       "<div class=\"product-body\">"
-       "<div class=\"product-category\">" (esc (:category p)) " &middot; " (esc (:unit p)) "</div>"
-       "<h3 class=\"product-title\">" (esc (:name p)) "</h3>"
-       "<p class=\"product-desc\">" (esc (:description p)) "</p>"
-       "<div class=\"product-meta\">" (esc (:fulfillment p)) "</div>"
-       "<div class=\"product-footer\">"
-       "<div>"
-       "<div class=\"price-algo\">" (esc (store/format-algo (:price-microalgo p))) "</div>"
-       (when (pos? (long (or (:price-vnd p) 0)))
-         (str "<div class=\"price-vnd\">~" (esc (store/format-price-vnd (:price-vnd p))) "</div>"))
-       "</div>"
-       "<div style=\"display:flex;gap:0.4rem;\">"
-       "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-       (post-action-attr "" token "item" (:slug p)) ">Details</button>"
-       "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
-       (post-action-attr "" token "add" (:slug p)) ">Add</button>"
-       "</div>"
-       "</div>"
-       "</div></article>"))
+(defn- render-role-banner
+  [st token role {:keys [wallet auth]}]
+  (case role
+    :admin
+    (let [orders (store/list-orders st)
+          prods (store/list-products st)
+          pending-count (count (remove #(#{"delivered" "cancelled"} (:status %)) orders))]
+      (str "<div class=\"role-banner role-banner-admin\">"
+           "<div><strong>Admin Mode</strong> · Signed in as " (esc (user-identity-label wallet auth))
+           " · " (count orders) " orders (" pending-count " open) · " (count prods) " catalog offerings</div>"
+           "<div style=\"display:flex;gap:0.45rem;flex-wrap:wrap;\">"
+           "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
+           (post-action-attr "" token "nav" "admin-orders") ">Manage Orders</button>"
+           "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
+           (post-action-attr "" token "nav" "admin-products") ">Manage Catalog</button>"
+           "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
+           (post-action-attr "" token "nav" "admin-add-product") ">+ Add Offering</button>"
+           "</div></div>"))
+    :customer
+    (str "<div class=\"role-banner role-banner-customer\">"
+         "<div><strong>Welcome back, " (esc (or (not-empty (str/trim (str (:name auth))))
+                                                 (not-empty (str/trim (str (:email auth))))
+                                                 (store/short-wallet wallet)
+                                                 "Customer"))
+         "</strong> · Your customer account is active (auto-logout after 15 min idle).</div>"
+         "<div style=\"display:flex;gap:0.45rem;flex-wrap:wrap;\">"
+         "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
+         (post-action-attr "" token "nav" "orders") ">View Order History</button>"
+         "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
+         (post-action-attr "" token "nav" "cart") ">Open Basket</button>"
+         "</div></div>")
+    ""))
 
 (defn- render-catalog-page
   [st token {:keys [category search]}]
@@ -179,11 +249,11 @@
          "<div>"
          "<span class=\"hero-eyebrow\">Online-Only Artisan Bakery &amp; Highland Pantry</span>"
          "<h1>Wholesome grains, slow-fermented in Saigon for misty Da Lat mornings.</h1>"
-         "<p>Every loaf, heritage flour, and baking workshop is crafted in small batches and delivered straight to Da Lat. Your Algorand Pera Wallet is your account—no passwords, instant on-chain checkout.</p>"
+         "<p>Every loaf, heritage flour, and baking workshop is crafted in small batches and delivered straight to Da Lat. Sign in with Google, Facebook, or Pera Wallet for personalized ordering and instant Algorand checkout.</p>"
          "<div class=\"hero-meta\">"
          "<span>&#127806; Stone-Milled Heritage Grains</span>"
          "<span>&#127794; Cold-Chain Saigon &rarr; Da Lat</span>"
-         "<span>&#9889; Algorand Pera Wallet Checkout</span>"
+         "<span>&#9889; Google, Facebook &amp; Pera Wallet</span>"
          "</div>"
          "</div>"
          "<div class=\"hero-logo-card\">"
@@ -279,10 +349,13 @@
                 "</div></div>"))
          "</div>"
          "<div class=\"panel\">"
-         "<h2>Da Lat Delivery &amp; Pera Checkout</h2>"
+         "<h2>Da Lat Delivery &amp; Checkout</h2>"
          (if-not (store/valid-algo-address? wallet)
-           (str "<div class=\"notice\">Connect your <strong>Algorand Pera Wallet</strong> to sign in and pay for your order. Your wallet address is your Flourish account.</div>"
-                "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishPera?.connect()\">Connect Pera Wallet</button>")
+           (str "<div class=\"notice\">Sign in or connect your <strong>Pera Wallet</strong> to complete Algorand checkout.</div>"
+                "<div style=\"display:flex;gap:0.6rem;flex-wrap:wrap;\">"
+                "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>"
+                "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishAuth?.loginPera()\">Pera Wallet Connect</button>"
+                "</div>")
            (str "<p style=\"font-size:0.86rem;color:var(--ink-soft);\">Account: <span class=\"mono\">"
                 (esc (store/short-wallet wallet)) "</span></p>"
                 "<div class=\"form-grid\">"
@@ -313,10 +386,10 @@
 (defn- render-orders-page
   [st token {:keys [wallet]}]
   (str "<div class=\"panel\">"
-       "<h2>My Orders</h2>"
+       "<h2>Order History</h2>"
        (if-not (store/valid-algo-address? wallet)
-         (str "<p>Connect your Algorand Pera Wallet to view orders linked to your account.</p>"
-              "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishPera?.connect()\">Connect Pera Wallet</button>")
+         (str "<p>Connect your Pera Wallet via Login to view on-chain Algorand orders linked to your wallet.</p>"
+              "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>")
          (let [orders (store/list-orders-by-wallet st wallet)]
            (if (empty? orders)
              (str "<p>No orders yet for <span class=\"mono\">" (esc (store/short-wallet wallet)) "</span>.</p>"
@@ -341,14 +414,149 @@
                   "</tbody></table></div>"))))
        "</div>"))
 
+;; ---------------------------------------------------------------------------
+;; Shared Admin Views (used both reactively on `/` for admins & on `/admin`)
+;; ---------------------------------------------------------------------------
+
+(defn- render-admin-orders-panel
+  [st base-path token status-filter update-act]
+  (let [all-orders (store/list-orders st)
+        orders (if (str/blank? (str status-filter))
+                 all-orders
+                 (vec (filter #(= status-filter (:status %)) all-orders)))]
+    (str "<div class=\"panel\">"
+         "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;\">"
+         "<h2 style=\"margin:0;\">Customer Orders</h2>"
+         (when (= base-path "/admin")
+           (str "<div class=\"category-pills\">"
+                "<button type=\"button\" class=\"pill" (when (str/blank? (str status-filter)) " active") "\" "
+                (post-action-attr "/admin" token "filter-status" "") ">All (" (count all-orders) ")</button>"
+                (apply str
+                       (for [s store/valid-order-statuses]
+                         (str "<button type=\"button\" class=\"pill" (when (= s status-filter) " active") "\" "
+                              (post-action-attr "/admin" token "filter-status" s) ">" (esc s) "</button>")))
+                "</div>"))
+         "</div>"
+         (if (empty? orders)
+           "<p>No orders yet.</p>"
+           (str "<div class=\"table-wrap\"><table>"
+                "<thead><tr><th>Order</th><th>Customer Wallet</th><th>Recipient &amp; Da Lat Delivery</th><th>Items</th><th>Total</th><th>Status &amp; Actions</th></tr></thead>"
+                "<tbody>"
+                (apply str
+                       (for [o orders]
+                         (str "<tr>"
+                              "<td><strong>" (esc (:id o)) "</strong><br><span class=\"mono price-vnd\">TX: "
+                              (esc (store/short-wallet (:tx-id o))) "</span></td>"
+                              "<td class=\"mono\">" (esc (store/short-wallet (:wallet o))) "</td>"
+                              "<td><strong>" (esc (:recipient o)) "</strong> (" (esc (:phone o)) ")<br>"
+                              (esc (:delivery-area o)) "<br><span class=\"price-vnd\">"
+                              (esc (:delivery-address o)) "</span>"
+                              (when-not (str/blank? (:notes o))
+                                (str "<br><em>Note: " (esc (:notes o)) "</em>"))
+                              "</td>"
+                              "<td>" (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o)))) "</td>"
+                              "<td><strong>" (esc (store/format-algo (:total-microalgo o))) "</strong></td>"
+                              "<td><span class=\"status-chip " (esc (:status o)) "\">" (esc (:status o)) "</span>"
+                              "<div style=\"display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.5rem;\">"
+                              (apply str
+                                     (for [nxt ["baking" "in-transit" "delivered"]]
+                                       (when (not= nxt (:status o))
+                                         (str "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
+                                              "data-on:click=\"$act='" (esc update-act) "'; $arg='" (esc (:id o))
+                                              "'; $status='" nxt "'; @post('" base-path "/k/" token "')\">"
+                                              (esc nxt) "</button>"))))
+                              "</div></td>"
+                              "</tr>")))
+                "</tbody></table></div>"))
+         "</div>")))
+
+(defn- render-admin-products-panel
+  [st base-path token add-tab-act add-tab-arg stock-act toggle-act]
+  (let [prods (store/list-products st)]
+    (str "<div class=\"panel\">"
+         "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;\">"
+         "<h2 style=\"margin:0;\">Catalog Products &amp; Services (" (count prods) ")</h2>"
+         "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
+         (post-action-attr base-path token add-tab-act add-tab-arg) ">+ Add New Offering</button>"
+         "</div>"
+         "<div class=\"table-wrap\"><table>"
+         "<thead><tr><th>Offering</th><th>Type</th><th>Category</th><th>Price</th><th>Live Stock</th><th>Storefront</th></tr></thead>"
+         "<tbody>"
+         (apply str
+                (for [p prods]
+                  (str "<tr>"
+                       "<td><strong>" (esc (:name p)) "</strong><br><span class=\"price-vnd\">"
+                       (esc (:unit p)) " &middot; /" (esc (:slug p)) "</span></td>"
+                       "<td><span class=\"status-chip\">" (esc (:kind p)) "</span></td>"
+                       "<td>" (esc (:category p)) "</td>"
+                       "<td><strong>" (esc (store/format-algo (:price-microalgo p))) "</strong>"
+                       (when (pos? (long (or (:price-vnd p) 0)))
+                         (str "<br><span class=\"price-vnd\">" (esc (store/format-price-vnd (:price-vnd p))) "</span>"))
+                       "</td>"
+                       "<td><strong>" (long (or (:stock p) 0)) "</strong> left "
+                       "<button type=\"button\" class=\"btn btn-outline btn-sm\" style=\"margin-left:0.35rem;\" "
+                       (post-action-attr base-path token stock-act (:slug p)) ">+5 Batch</button></td>"
+                       "<td>"
+                       "<button type=\"button\" class=\"btn btn-sm " (if (:available? p) "btn-pine" "btn-outline") "\" "
+                       (post-action-attr base-path token toggle-act (:slug p)) ">"
+                       (if (:available? p) "Visible" "Hidden") "</button>"
+                       "</td></tr>")))
+         "</tbody></table></div></div>")))
+
+(defn- render-admin-add-product-panel
+  [base-path token publish-act cancel-act cancel-arg]
+  (str "<div class=\"panel\">"
+       "<h2>Add Product or Service</h2>"
+       "<p style=\"color:var(--ink-soft);margin-top:-0.4rem;margin-bottom:1.25rem;\">New items transact directly into <strong>dao.space</strong> + <strong>dao.jing</strong> and appear immediately on the Flourish storefront.</p>"
+       "<div class=\"form-grid\">"
+       "<div class=\"form-field\"><label for=\"p-name\">Name *</label>"
+       "<input id=\"p-name\" class=\"input\" type=\"text\" data-bind:pName placeholder=\"Da Lat Artichoke &amp; Rosemary Focaccia\"></div>"
+       "<div class=\"form-field\"><label for=\"p-kind\">Offering Kind</label>"
+       "<select id=\"p-kind\" class=\"select\" data-bind:pKind>"
+       "<option value=\"bread\">Bread</option>"
+       "<option value=\"pastry\">Pastry</option>"
+       "<option value=\"grain\">Wholesome Grain / Flour</option>"
+       "<option value=\"pantry\">Pantry / Coffee / Honey</option>"
+       "<option value=\"service\">Service / Workshop / Subscription</option>"
+       "<option value=\"merch\">Merchandise / Gift Box</option>"
+       "</select></div>"
+       "<div class=\"form-field\"><label for=\"p-category\">Category</label>"
+       "<input id=\"p-category\" class=\"input\" type=\"text\" data-bind:pCategory placeholder=\"Artisan Breads\"></div>"
+       "<div class=\"form-field\"><label for=\"p-unit\">Unit / Portion</label>"
+       "<input id=\"p-unit\" class=\"input\" type=\"text\" data-bind:pUnit placeholder=\"700g loaf or 1 session\"></div>"
+       "<div class=\"form-field\"><label for=\"p-algo\">Price (ALGO) *</label>"
+       "<input id=\"p-algo\" class=\"input\" type=\"number\" step=\"0.1\" min=\"0.1\" data-bind:pAlgo placeholder=\"12.5\"></div>"
+       "<div class=\"form-field\"><label for=\"p-vnd\">Reference Price (VND)</label>"
+       "<input id=\"p-vnd\" class=\"input\" type=\"number\" step=\"1000\" min=\"0\" data-bind:pVnd placeholder=\"165000\"></div>"
+       "<div class=\"form-field\"><label for=\"p-stock\">Initial Bake Batch Stock</label>"
+       "<input id=\"p-stock\" class=\"input\" type=\"number\" step=\"1\" min=\"0\" data-bind:pStock placeholder=\"10\"></div>"
+       "<div class=\"form-field\"><label for=\"p-fulfillment\">Fulfillment Method</label>"
+       "<input id=\"p-fulfillment\" class=\"input\" type=\"text\" data-bind:pFulfillment placeholder=\"Saigon Bake -> Da Lat Cold-Chain\"></div>"
+       "<div class=\"form-field full\"><label for=\"p-image\">Image Path</label>"
+       "<input id=\"p-image\" class=\"input\" type=\"text\" data-bind:pImage placeholder=\"/images/flourish.jpg\"></div>"
+       "<div class=\"form-field full\"><label for=\"p-ingredients\">Ingredients / Deliverables</label>"
+       "<input id=\"p-ingredients\" class=\"input\" type=\"text\" data-bind:pIngredients placeholder=\"Organic wheat, Da Lat rosemary, olive oil, sea salt\"></div>"
+       "<div class=\"form-field full\"><label for=\"p-desc\">Description</label>"
+       "<textarea id=\"p-desc\" class=\"textarea\" rows=\"3\" data-bind:pDesc placeholder=\"Describe the flavor, grain provenance, or service details...\"></textarea></div>"
+       "</div>"
+       "<div style=\"margin-top:1.25rem;display:flex;gap:0.75rem;\">"
+       "<button type=\"button\" class=\"btn btn-primary\" "
+       "data-on:click=\"$act='" (esc publish-act) "'; @post('" base-path "/k/" token "')\">Publish to Storefront</button>"
+       "<button type=\"button\" class=\"btn btn-outline\" "
+       (post-action-attr base-path token cancel-act cancel-arg) ">Cancel</button>"
+       "</div></div>"))
+
 (defn- shop-body-html
   [st token model]
   (let [summary (cart-summary st (:cart model))
+        role (store/user-role st (:wallet model) (:auth model))
         page (or (:page model) "catalog")]
     (str "<div id=\"flourish-app\" data-token=\"" (esc token)
-         "\" data-signals=\"{act:'',arg:'',q:''}\">"
-         (shop-header token model (:count summary))
+         "\" data-role=\"" (name role)
+         "\" data-signals=\"{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/flourish.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
+         (shop-header st token model (:count summary))
          "<main class=\"container\">"
+         (render-role-banner st token role model)
          "<div id=\"pera-status\" class=\"notice\" style=\"display:none;\"></div>"
          (when-not (str/blank? (str (:flash-msg model)))
            (str "<div class=\"notice " (esc (or (:flash-kind model) "")) "\">"
@@ -356,24 +564,38 @@
          (case page
            "item" (render-item-page st token model)
            "cart" (render-cart-page st token model summary)
-           "orders" (render-orders-page st token model)
+           "orders" (if (not= role :guest)
+                      (render-orders-page st token model)
+                      (render-catalog-page st token model))
+           "admin-orders" (if (= role :admin)
+                            (render-admin-orders-panel st "" token "" "admin-update-order-status")
+                            (render-catalog-page st token model))
+           "admin-products" (if (= role :admin)
+                              (render-admin-products-panel st "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")
+                              (render-catalog-page st token model))
+           "admin-add-product" (if (= role :admin)
+                                 (render-admin-add-product-panel "" token "admin-add-product" "nav" "admin-products")
+                                 (render-catalog-page st token model))
            (render-catalog-page st token model))
          "</main>"
          "<footer class=\"site-footer\"><div class=\"footer-inner\">"
          "<div><strong>Flourish — Baked by Generations</strong> &middot; Online Bakery in Saigon delivering to Da Lat, Lam Dong, VN</div>"
-         "<div>Powered by <strong>dao.star</strong> &middot; <strong>dao.space</strong> &middot; <strong>Algorand Pera Wallet</strong></div>"
+         "<div>Powered by <strong>dao.star</strong> &middot; <strong>dao.space</strong> &middot; <strong>yin.vm</strong></div>"
          "</div></footer>"
          "</div>")))
 
 (defn shop-begin
   [st token]
-  (let [{:keys [network merchant-wallet pera-sdk-url algosdk-url]} (:config st)]
+  (let [{:keys [network merchant-wallet google-client-id facebook-app-id
+                pera-sdk-url algosdk-url]} (:config st)]
     (page-shell
       {:title "Flourish — Baked by Generations | Saigon to Da Lat Online Bakery"
        :token token
        :base-path ""
        :network network
        :merchant-wallet merchant-wallet
+       :google-client-id google-client-id
+       :facebook-app-id facebook-app-id
        :pera-sdk-url (or pera-sdk-url "https://cdn.jsdelivr.net/npm/@perawallet/connect@1.4.2/+esm")
        :algosdk-url (or algosdk-url "https://cdn.jsdelivr.net/npm/algosdk@2.9.0/+esm")
        :initial-html (shop-body-html st token {:page "catalog" :cart {}})})))
@@ -411,136 +633,10 @@
        (if (store/valid-algo-address? wallet)
          (str "<span class=\"wallet-pill\" title=\"" (esc wallet) "\">&#9679; "
               (esc (store/short-wallet wallet)) "</span>"
-              "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.FlourishPera?.disconnect()\">Sign Out</button>")
-         "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishPera?.connect()\">Sign In with Pera Wallet</button>")
+              "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.FlourishAuth?.logout()\">Logout</button>")
+         "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>")
        "</div>"
        "</div></header>"))
-
-(defn- render-admin-orders
-  [st token {:keys [status-filter]}]
-  (let [all-orders (store/list-orders st)
-        orders (if (str/blank? (str status-filter))
-                 all-orders
-                 (vec (filter #(= status-filter (:status %)) all-orders)))]
-    (str "<div class=\"panel\">"
-         "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;\">"
-         "<h2 style=\"margin:0;\">Customer Orders</h2>"
-         "<div class=\"category-pills\">"
-         "<button type=\"button\" class=\"pill" (when (str/blank? (str status-filter)) " active") "\" "
-         (post-action-attr "/admin" token "filter-status" "") ">All (" (count all-orders) ")</button>"
-         (apply str
-                (for [s store/valid-order-statuses]
-                  (str "<button type=\"button\" class=\"pill" (when (= s status-filter) " active") "\" "
-                       (post-action-attr "/admin" token "filter-status" s) ">" (esc s) "</button>")))
-         "</div></div>"
-         (if (empty? orders)
-           "<p>No orders match this status yet.</p>"
-           (str "<div class=\"table-wrap\"><table>"
-                "<thead><tr><th>Order</th><th>Customer Wallet</th><th>Recipient &amp; Da Lat Delivery</th><th>Items</th><th>Total</th><th>Status &amp; Actions</th></tr></thead>"
-                "<tbody>"
-                (apply str
-                       (for [o orders]
-                         (str "<tr>"
-                              "<td><strong>" (esc (:id o)) "</strong><br><span class=\"mono price-vnd\">TX: "
-                              (esc (store/short-wallet (:tx-id o))) "</span></td>"
-                              "<td class=\"mono\">" (esc (store/short-wallet (:wallet o))) "</td>"
-                              "<td><strong>" (esc (:recipient o)) "</strong> (" (esc (:phone o)) ")<br>"
-                              (esc (:delivery-area o)) "<br><span class=\"price-vnd\">"
-                              (esc (:delivery-address o)) "</span>"
-                              (when-not (str/blank? (:notes o))
-                                (str "<br><em>Note: " (esc (:notes o)) "</em>"))
-                              "</td>"
-                              "<td>" (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o)))) "</td>"
-                              "<td><strong>" (esc (store/format-algo (:total-microalgo o))) "</strong></td>"
-                              "<td><span class=\"status-chip " (esc (:status o)) "\">" (esc (:status o)) "</span>"
-                              "<div style=\"display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.5rem;\">"
-                              (apply str
-                                     (for [nxt ["baking" "in-transit" "delivered"]]
-                                       (when (not= nxt (:status o))
-                                         (str "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-                                              "data-on:click=\"$act='update-order-status'; $arg='" (esc (:id o))
-                                              "'; $status='" nxt "'; @post('/admin/k/" token "')\">"
-                                              (esc nxt) "</button>"))))
-                              "</div></td>"
-                              "</tr>")))
-                "</tbody></table></div>"))
-         "</div>")))
-
-(defn- render-admin-products
-  [st token]
-  (let [prods (store/list-products st)]
-    (str "<div class=\"panel\">"
-         "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;\">"
-         "<h2 style=\"margin:0;\">Catalog Products &amp; Services (" (count prods) ")</h2>"
-         "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
-         (post-action-attr "/admin" token "tab" "add-product") ">+ Add New Offering</button>"
-         "</div>"
-         "<div class=\"table-wrap\"><table>"
-         "<thead><tr><th>Offering</th><th>Type</th><th>Category</th><th>Price</th><th>Live Stock</th><th>Storefront</th></tr></thead>"
-         "<tbody>"
-         (apply str
-                (for [p prods]
-                  (str "<tr>"
-                       "<td><strong>" (esc (:name p)) "</strong><br><span class=\"price-vnd\">"
-                       (esc (:unit p)) " &middot; /" (esc (:slug p)) "</span></td>"
-                       "<td><span class=\"status-chip\">" (esc (:kind p)) "</span></td>"
-                       "<td>" (esc (:category p)) "</td>"
-                       "<td><strong>" (esc (store/format-algo (:price-microalgo p))) "</strong>"
-                       (when (pos? (long (or (:price-vnd p) 0)))
-                         (str "<br><span class=\"price-vnd\">" (esc (store/format-price-vnd (:price-vnd p))) "</span>"))
-                       "</td>"
-                       "<td><strong>" (long (or (:stock p) 0)) "</strong> left "
-                       "<button type=\"button\" class=\"btn btn-outline btn-sm\" style=\"margin-left:0.35rem;\" "
-                       (post-action-attr "/admin" token "add-stock" (:slug p)) ">+5 Batch</button></td>"
-                       "<td>"
-                       "<button type=\"button\" class=\"btn btn-sm " (if (:available? p) "btn-pine" "btn-outline") "\" "
-                       (post-action-attr "/admin" token "toggle-product" (:slug p)) ">"
-                       (if (:available? p) "Visible" "Hidden") "</button>"
-                       "</td></tr>")))
-         "</tbody></table></div></div>")))
-
-(defn- render-admin-add-product
-  [token]
-  (str "<div class=\"panel\">"
-       "<h2>Add Product or Service</h2>"
-       "<p style=\"color:var(--ink-soft);margin-top:-0.4rem;margin-bottom:1.25rem;\">New items transact directly into <strong>dao.space</strong> + <strong>dao.jing</strong> and appear immediately on the Flourish storefront. Supports breads, pastries, grains, pantry goods, merchandise, and services.</p>"
-       "<div class=\"form-grid\">"
-       "<div class=\"form-field\"><label for=\"p-name\">Name *</label>"
-       "<input id=\"p-name\" class=\"input\" type=\"text\" data-bind:pName placeholder=\"Da Lat Artichoke &amp; Rosemary Focaccia\"></div>"
-       "<div class=\"form-field\"><label for=\"p-kind\">Offering Kind</label>"
-       "<select id=\"p-kind\" class=\"select\" data-bind:pKind>"
-       "<option value=\"bread\">Bread</option>"
-       "<option value=\"pastry\">Pastry</option>"
-       "<option value=\"grain\">Wholesome Grain / Flour</option>"
-       "<option value=\"pantry\">Pantry / Coffee / Honey</option>"
-       "<option value=\"service\">Service / Workshop / Subscription</option>"
-       "<option value=\"merch\">Merchandise / Gift Box</option>"
-       "</select></div>"
-       "<div class=\"form-field\"><label for=\"p-category\">Category</label>"
-       "<input id=\"p-category\" class=\"input\" type=\"text\" data-bind:pCategory placeholder=\"Artisan Breads\"></div>"
-       "<div class=\"form-field\"><label for=\"p-unit\">Unit / Portion</label>"
-       "<input id=\"p-unit\" class=\"input\" type=\"text\" data-bind:pUnit placeholder=\"700g loaf or 1 session\"></div>"
-       "<div class=\"form-field\"><label for=\"p-algo\">Price (ALGO) *</label>"
-       "<input id=\"p-algo\" class=\"input\" type=\"number\" step=\"0.1\" min=\"0.1\" data-bind:pAlgo placeholder=\"12.5\"></div>"
-       "<div class=\"form-field\"><label for=\"p-vnd\">Reference Price (VND)</label>"
-       "<input id=\"p-vnd\" class=\"input\" type=\"number\" step=\"1000\" min=\"0\" data-bind:pVnd placeholder=\"165000\"></div>"
-       "<div class=\"form-field\"><label for=\"p-stock\">Initial Bake Batch Stock</label>"
-       "<input id=\"p-stock\" class=\"input\" type=\"number\" step=\"1\" min=\"0\" data-bind:pStock placeholder=\"10\"></div>"
-       "<div class=\"form-field\"><label for=\"p-fulfillment\">Fulfillment Method</label>"
-       "<input id=\"p-fulfillment\" class=\"input\" type=\"text\" data-bind:pFulfillment placeholder=\"Saigon Bake -> Da Lat Cold-Chain\"></div>"
-       "<div class=\"form-field full\"><label for=\"p-image\">Image Path</label>"
-       "<input id=\"p-image\" class=\"input\" type=\"text\" data-bind:pImage placeholder=\"/images/flourish.jpg\"></div>"
-       "<div class=\"form-field full\"><label for=\"p-ingredients\">Ingredients / Deliverables</label>"
-       "<input id=\"p-ingredients\" class=\"input\" type=\"text\" data-bind:pIngredients placeholder=\"Organic wheat, Da Lat rosemary, olive oil, sea salt\"></div>"
-       "<div class=\"form-field full\"><label for=\"p-desc\">Description</label>"
-       "<textarea id=\"p-desc\" class=\"textarea\" rows=\"3\" data-bind:pDesc placeholder=\"Describe the flavor, grain provenance, or service details...\"></textarea></div>"
-       "</div>"
-       "<div style=\"margin-top:1.25rem;display:flex;gap:0.75rem;\">"
-       "<button type=\"button\" class=\"btn btn-primary\" "
-       "data-on:click=\"$act='add-product'; @post('/admin/k/" token "')\">Publish to Storefront</button>"
-       "<button type=\"button\" class=\"btn btn-outline\" "
-       (post-action-attr "/admin" token "tab" "products") ">Cancel</button>"
-       "</div></div>"))
 
 (defn- admin-body-html
   [st token model]
@@ -566,8 +662,8 @@
                 (if (store/valid-algo-address? wallet)
                   (str "<p class=\"notice error\">Wallet <span class=\"mono\">" (esc (store/short-wallet wallet))
                        "</span> is not in FLOURISH_ADMIN_WALLETS.</p>")
-                  "<p>Connect your authorized <strong>Algorand Pera Wallet</strong> to view customer orders and publish products or services to the Flourish storefront.</p>")
-                "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.FlourishPera?.connect()\">Sign In with Pera Wallet</button>"
+                  "<p>Sign in with your authorized <strong>Algorand Pera Wallet</strong> to view customer orders and publish products or services to the Flourish storefront.</p>")
+                "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.FlourishAuth?.openModal()\">Login</button>"
                 "</div>")
            (str (when (empty? (get-in st [:config :admin-wallets]))
                   "<div class=\"notice\">Dev mode: <code>FLOURISH_ADMIN_WALLETS</code> is unset, so any connected Pera Wallet can preview the merchant backend.</div>")
@@ -580,20 +676,23 @@
                   (str "<div class=\"stat-card\"><div class=\"stat-label\">dao.jing Manifest</div><div class=\"mono\" style=\"margin-top:0.5rem;word-break:break-all;\">" (esc (subs manifest 0 (min 20 (count manifest)))) "...</div></div>"))
                 "</div>"
                 (case tab
-                  "products" (render-admin-products st token)
-                  "add-product" (render-admin-add-product token)
-                  (render-admin-orders st token model))))
+                  "products" (render-admin-products-panel st "/admin" token "tab" "add-product" "add-stock" "toggle-product")
+                  "add-product" (render-admin-add-product-panel "/admin" token "add-product" "tab" "products")
+                  (render-admin-orders-panel st "/admin" token (:status-filter model) "update-order-status"))))
          "</main></div>")))
 
 (defn admin-begin
   [st token]
-  (let [{:keys [network merchant-wallet pera-sdk-url algosdk-url]} (:config st)]
+  (let [{:keys [network merchant-wallet google-client-id facebook-app-id
+                pera-sdk-url algosdk-url]} (:config st)]
     (page-shell
       {:title "Flourish Studio — Merchant Backend"
        :token token
        :base-path "/admin"
        :network network
        :merchant-wallet merchant-wallet
+       :google-client-id google-client-id
+       :facebook-app-id facebook-app-id
        :pera-sdk-url (or pera-sdk-url "https://cdn.jsdelivr.net/npm/@perawallet/connect@1.4.2/+esm")
        :algosdk-url (or algosdk-url "https://cdn.jsdelivr.net/npm/algosdk@2.9.0/+esm")
        :initial-html (admin-body-html st token {:tab "orders"})})))

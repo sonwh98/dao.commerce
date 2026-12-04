@@ -266,12 +266,26 @@
            admin-set (->> (str/split admin-raw #",")
                           (map str/trim)
                           (remove str/blank?)
-                          set)]
+                          set)
+           admin-emails-raw (System/getenv "FLOURISH_ADMIN_EMAILS")
+           admin-emails (if admin-emails-raw
+                          (->> (str/split admin-emails-raw #",")
+                               (map str/trim)
+                               (remove str/blank?)
+                               set)
+                          #{"admin@flourish.vn"})]
        (cond-> {:mode mode
                 :network (or (System/getenv "FLOURISH_ALGO_NETWORK") "testnet")
-                :admin-wallets admin-set}
+                :admin-wallets admin-set
+                :admin-emails admin-emails}
          (System/getenv "FLOURISH_MERCHANT_WALLET")
          (assoc :merchant-wallet (System/getenv "FLOURISH_MERCHANT_WALLET"))
+
+         (System/getenv "FLOURISH_GOOGLE_CLIENT_ID")
+         (assoc :google-client-id (System/getenv "FLOURISH_GOOGLE_CLIENT_ID"))
+
+         (System/getenv "FLOURISH_FACEBOOK_APP_ID")
+         (assoc :facebook-app-id (System/getenv "FLOURISH_FACEBOOK_APP_ID"))
 
          (= mode :dht)
          (assoc :dht-opts {:dir (or (System/getenv "FLOURISH_DATA_DIR") "target/flourish-dht")

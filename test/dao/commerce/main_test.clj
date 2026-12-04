@@ -1,5 +1,6 @@
 (ns dao.commerce.main-test
   (:require [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.client-program :as client-program]
             [dao.commerce.indexer :as indexer]
             [dao.commerce.main :as main]
             [dao.commerce.store :as store]
@@ -7,7 +8,11 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [dao.space.query :as q]
-            [dao.stream.http :as http]))
+            [dao.star.lease :as lease]
+            [dao.stream :as stream]
+            [dao.stream.http :as http]
+            [dao.stream.ringbuffer :as ring]
+            [yin.vm :as vm]))
 
 (def ^:private customer-wallet
   "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
@@ -109,12 +114,154 @@
               (finally
                 (indexer/close! replayed-idx)))))
 
-        (testing "admin authorization enforces allowlist when configured"
+        (testing "admin authorization and user role classification"
           (is (store/admin-authorized? st admin-wallet))
           (is (not (store/admin-authorized? st customer-wallet)))
-          (is (not (store/admin-authorized? st "not-a-wallet"))))
+          (is (not (store/admin-authorized? st "not-a-wallet")))
+          (is (= :guest (store/user-role st nil nil)))
+          (is (= :customer (store/user-role st customer-wallet nil)))
+          (is (= :customer (store/user-role st nil {:provider "google" :email "buyer@flourish.vn"})))
+          (is (= :admin (store/user-role st admin-wallet nil)))
+          (is (= :admin (store/user-role st nil {:provider "google" :email "admin@flourish.vn"}))))
         (finally
           (store/close! st))))))
+
+(deftest login-modal-and-reactive-role-ui-test
+  (testing "storefront removes My Orders and Merchant buttons, replaces Connect Pera Wallet with Login, switches to Logout, and reacts to customer vs admin"
+    (let [site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}
+                                    :clock-fn (constantly 1700000001000)})
+          shop-boundary (get-in site [:shop :boundary])
+          step! (:step! site)]
+      (try
+        (let [begin-resp (boundary-request! shop-boundary {:method :get :path "/"})]
+          (step! 10)
+          (step! 20)
+          (is (= 200 (get-in @begin-resp [0 0])))
+          (let [html (second @begin-resp)
+                tok0 (extract-token html)]
+            ;; Guest header & modal assertions
+            (is (not (str/includes? html ">My Orders<")))
+            (is (not (str/includes? html ">Merchant<")))
+            (is (not (str/includes? html "Connect Pera Wallet")))
+            (is (str/includes? html ">Login<"))
+            (is (str/includes? html "id=\"login-modal\""))
+            (is (str/includes? html "Continue with Google"))
+            (is (str/includes? html "Continue with Facebook"))
+            (is (str/includes? html "Pera Wallet Connect"))
+            (is (str/includes? html "data-role=\"guest\""))
+            (is (str/includes? html "flourish-client.js"))
+
+            (let [sub-resp (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
+              (step! 30)
+              ;; 1. Customer logs in with Google
+              (boundary-request! shop-boundary
+                                 {:method :post :path (str "/k/" tok0)
+                                  :body (json/write-str {:act "social-login"
+                                                         :provider "google"
+                                                         :userName "Minh Tran"
+                                                         :userEmail "minh@example.com"})})
+              (step! 40)
+              (let [cust-frame (peek @sub-resp)
+                    tok1 (extract-token cust-frame)]
+                (is (str/includes? cust-frame "data-role=\"customer\""))
+                (is (str/includes? cust-frame ">Logout<"))
+                (is (not (str/includes? cust-frame ">Login<")))
+                (is (str/includes? cust-frame "Google · Minh Tran"))
+                (is (str/includes? cust-frame "Order History"))
+                (is (not (str/includes? cust-frame "Manage Catalog")))
+
+                ;; 2. Logout switches back to Login and guest view
+                (boundary-request! shop-boundary
+                                   {:method :post :path (str "/k/" tok1)
+                                    :body (json/write-str {:act "logout"})})
+                (step! 50)
+                (let [guest-frame (peek @sub-resp)
+                      tok2 (extract-token guest-frame)]
+                  (is (str/includes? guest-frame "data-role=\"guest\""))
+                  (is (str/includes? guest-frame ">Login<"))
+                  (is (not (str/includes? guest-frame ">Logout<")))
+
+                  ;; 3. Admin logs in with Facebook using admin email -> UI reacts to Admin mode
+                  (boundary-request! shop-boundary
+                                     {:method :post :path (str "/k/" tok2)
+                                      :body (json/write-str {:act "social-login"
+                                                             :provider "facebook"
+                                                             :userName "Sonny Admin"
+                                                             :userEmail "admin@flourish.vn"})})
+                  (step! 60)
+                  (let [admin-frame (peek @sub-resp)
+                        tok3 (extract-token admin-frame)]
+                    (is (str/includes? admin-frame "data-role=\"admin\""))
+                    (is (str/includes? admin-frame "Admin Mode"))
+                    (is (str/includes? admin-frame "Manage Orders"))
+                    (is (str/includes? admin-frame "Manage Catalog"))
+                    (is (str/includes? admin-frame ">Logout<"))
+
+                    ;; 4. Admin can execute reactive stock batch directly from storefront
+                    (boundary-request! shop-boundary
+                                       {:method :post :path (str "/k/" tok3)
+                                        :body (json/write-str {:act "admin-add-stock"
+                                                               :arg "highland-country-sourdough"})})
+                    (step! 70)
+                    (step! 80)
+                    (is (= 17 (store/stock-for (:store site) "highland-country-sourdough")))
+
+                    ;; 5. Idle auto-logout reverts admin back to guest with Login button
+                    (let [tok4 (extract-token (peek @sub-resp))]
+                      (boundary-request! shop-boundary
+                                         {:method :post :path (str "/k/" tok4)
+                                          :body (json/write-str {:act "idle-logout"})})
+                      (step! 90)
+                      (let [idle-frame (peek @sub-resp)]
+                        (is (str/includes? idle-frame "data-role=\"guest\""))
+                        (is (str/includes? idle-frame ">Login<"))
+                        (is (str/includes? idle-frame "15 minutes of inactivity"))))))))))
+        (finally
+          ((:stop! site)))))))
+
+(deftest client-register-vm-idle-logout-test
+  (testing "Clojure client program compiled to yin.vm.debruijn.register auto-logs out after 15 minutes of inactivity"
+    (let [in (:dao.stream/handle (ring/create! {:dao.stream/type ring/transport-type
+                                                ring/capacity-key 32}))
+          out (:dao.stream/handle (ring/create! {:dao.stream/type ring/transport-type
+                                                 ring/capacity-key 32}))
+          {:keys [machine kernel]} (client-program/make-client-vm {:in in :out out})
+          cursor (atom (lease/oldest-cursor out))
+          vm-state (atom machine)
+          send! (fn [ev]
+                  (stream/append! in ev)
+                  (swap! vm-state vm/run)
+                  (let [{next-cur :cursor :keys [values]} (lease/drain out @cursor)]
+                    (reset! cursor next-cur)
+                    (last values)))]
+      (is (= :register kernel))
+      (is (= 900000 client-program/default-idle-timeout-ms))
+
+      ;; Open modal
+      (let [r (send! {:op "open-modal" :now-ms 1000})]
+        (is (true? (:modal-open r)))
+        (is (= "show-modal" (get-in r [:effect :op]))))
+
+      ;; Login with Google at t = 1000
+      (let [r (send! {:op "login" :provider "google" :name "Lan" :email "lan@flourish.vn" :wallet "" :now-ms 1000})]
+        (is (true? (:logged-in r)))
+        (is (false? (:modal-open r)))
+        (is (= "sync-login" (get-in r [:effect :op]))))
+
+      ;; User activity at t = 300,000 (5 min) resets idle timer
+      (let [r (send! {:op "activity" :now-ms 300000})]
+        (is (true? (:logged-in r)))
+        (is (nil? (:effect r))))
+
+      ;; Tick at 14m59.999s after last activity -> still logged in
+      (let [r (send! {:op "tick" :now-ms (+ 300000 899999)})]
+        (is (true? (:logged-in r)))
+        (is (nil? (:effect r))))
+
+      ;; Tick at exactly 15m (900,000 ms) after last activity -> automatic idle logout!
+      (let [r (send! {:op "tick" :now-ms (+ 300000 900000)})]
+        (is (false? (:logged-in r)))
+        (is (= "idle-logout" (get-in r [:effect :op])))))))
 
 (deftest storefront-end-to-end-order-flow-test
   (testing "customer connects Pera wallet, adds loaf to basket, submits Algorand order, and live stock decrements"

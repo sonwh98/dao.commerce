@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Da Lat Pine-Honey and Oat Miche">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E7EFE9"/>
+      <stop offset="100%" stop-color="#BCCEC0"/>
+    </linearGradient>
+    <radialGradient id="miche" cx="46%" cy="38%" r="62%">
+      <stop offset="0%" stop-color="#E4B062"/>
+      <stop offset="60%" stop-color="#B06B30"/>
+      <stop offset="100%" stop-color="#6B3A18"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="350" fill="url(#bg2)"/>
+  <!-- Misty pines -->
+  <g fill="#42614D" opacity="0.5">
+    <polygon points="90,350 135,160 180,350"/>
+    <polygon points="160,350 215,130 270,350"/>
+    <polygon points="560,350 615,145 670,350"/>
+    <polygon points="640,350 705,175 770,350"/>
+  </g>
+  <rect y="340" width="800" height="260" fill="#7D5436"/>
+  <path d="M70 430 Q390 390 730 435 L760 565 Q400 585 45 555 Z" fill="#F3E9D8" stroke="#D9C7AC" stroke-width="2"/>
+  <ellipse cx="345" cy="485" rx="190" ry="38" fill="#472B17" opacity="0.28"/>
+  <!-- Round Oat Miche -->
+  <path d="M160 455 C160 325, 240 265, 345 265 C450 265, 530 325, 530 455 C530 495, 450 512, 345 512 C240 512, 160 495, 160 455 Z" fill="url(#miche)"/>
+  <!-- Rolled oats topping -->
+  <g fill="#F4DFBA" stroke="#9B6633" stroke-width="1">
+    <ellipse cx="270" cy="330" rx="10" ry="5" transform="rotate(-25 270 330)"/>
+    <ellipse cx="305" cy="308" rx="11" ry="5" transform="rotate(-10 305 308)"/>
+    <ellipse cx="345" cy="300" rx="11" ry="5" transform="rotate(8 345 300)"/>
+    <ellipse cx="385" cy="312" rx="10" ry="5" transform="rotate(20 385 312)"/>
+    <ellipse cx="420" cy="336" rx="10" ry="5" transform="rotate(32 420 336)"/>
+    <ellipse cx="290" cy="360" rx="10" ry="5" transform="rotate(-15 290 360)"/>
+    <ellipse cx="335" cy="348" rx="11" ry="5" transform="rotate(5 335 348)"/>
+    <ellipse cx="378" cy="356" rx="10" ry="5" transform="rotate(18 378 356)"/>
+    <ellipse cx="415" cy="378" rx="10" ry="5" transform="rotate(24 415 378)"/>
+    <ellipse cx="255" cy="382" rx="10" ry="5" transform="rotate(-30 255 382)"/>
+    <ellipse cx="315" cy="392" rx="10" ry="5" transform="rotate(-8 315 392)"/>
+    <ellipse cx="362" cy="395" rx="11" ry="5" transform="rotate(12 362 395)"/>
+  </g>
+  <!-- Ceramic bowl of amber wildflower honey -->
+  <ellipse cx="620" cy="488" rx="76" ry="30" fill="#DED1BE" stroke="#B7A389" stroke-width="3"/>
+  <ellipse cx="620" cy="480" rx="62" ry="20" fill="#D98B2B"/>
+  <ellipse cx="610" cy="476" rx="34" ry="8" fill="#F2B857" opacity="0.65"/>
+  <!-- Honey dipper -->
+  <line x1="628" y1="472" x2="735" y2="412" stroke="#9C683B" stroke-width="9" stroke-linecap="round"/>
+  <ellipse cx="620" cy="476" rx="18" ry="13" fill="#B87A3D" stroke="#7A4C22" stroke-width="2"/>
+</svg>

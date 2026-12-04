@@ -1,0 +1,8 @@
+{:deps {:aliases [:cljs]}
+
+ :builds
+ {:client {:target :browser
+           :output-dir "resources/public/js"
+           :asset-path "/js"
+           :js-options {:js-package-dirs ["/Users/sto/workspace/datomworld/node_modules"]}
+           :modules {:flourish-client {:init-fn dao.commerce.browser/init}}}}}

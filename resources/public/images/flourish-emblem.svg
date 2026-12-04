@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420" role="img" aria-label="Flourish — Baked by Generations">
+  <defs>
+    <radialGradient id="crustBg" cx="50%" cy="50%" r="70%">
+      <stop offset="0%" stop-color="#D7A163"/>
+      <stop offset="55%" stop-color="#9A5B2F"/>
+      <stop offset="100%" stop-color="#5B3318"/>
+    </radialGradient>
+  </defs>
+  <rect width="600" height="420" rx="24" fill="url(#crustBg)"/>
+  <g opacity="0.22" fill="#FFF7EB">
+    <circle cx="95" cy="75" r="58"/>
+    <circle cx="515" cy="85" r="64"/>
+    <circle cx="88" cy="345" r="68"/>
+    <circle cx="512" cy="340" r="62"/>
+  </g>
+  <ellipse cx="300" cy="210" rx="212" ry="142" fill="#FFFDF9" stroke="#C89B62" stroke-width="5" stroke-dasharray="10 6"/>
+  <ellipse cx="300" cy="210" rx="194" ry="126" fill="#FFFFFF" stroke="#B6834B" stroke-width="2" stroke-dasharray="3 5"/>
+  <text x="300" y="198" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="68" fill="#3B2314" letter-spacing="1">Flourish</text>
+  <text x="300" y="246" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600" fill="#6E3B1E" letter-spacing="4">BAKED BY</text>
+  <text x="300" y="272" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600" fill="#6E3B1E" letter-spacing="4">GENERATIONS</text>
+</svg>

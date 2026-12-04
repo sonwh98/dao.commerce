@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Heritage Seeded Multigrain Loaf">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3E2D22"/>
+      <stop offset="100%" stop-color="#271B13"/>
+    </linearGradient>
+    <linearGradient id="loaf3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#C98A48"/>
+      <stop offset="100%" stop-color="#7B451D"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg3)"/>
+  <!-- Wooden breadboard -->
+  <path d="M90 385 L680 385 Q710 385 710 415 L710 505 Q710 535 680 535 L165 535 Q125 535 110 500 L70 465 Q55 445 75 415 Z" fill="#6D472B" stroke="#4D301C" stroke-width="4"/>
+  <!-- Main seeded loaf -->
+  <rect x="175" y="210" width="275" height="225" rx="48" fill="url(#loaf3)"/>
+  <!-- Cut crumb face -->
+  <path d="M385 220 C440 220, 470 265, 470 330 L470 420 Q470 438 450 438 L370 438 Q350 438 350 418 L350 280 C350 240, 360 220, 385 220 Z" fill="#E8D7B9" stroke="#8C5326" stroke-width="6"/>
+  <!-- Two front slices -->
+  <path d="M435 375 C495 365, 575 375, 590 420 L585 452 Q520 475 425 452 Z" fill="#EDE0C7" stroke="#8C5326" stroke-width="5"/>
+  <path d="M485 415 C545 405, 625 415, 640 460 L635 488 Q570 510 475 488 Z" fill="#F2E7D2" stroke="#8C5326" stroke-width="5"/>
+  <!-- Crumb grain speckles -->
+  <g fill="#7A5A3A" opacity="0.55">
+    <circle cx="395" cy="295" r="3"/><circle cx="425" cy="315" r="4"/><circle cx="405" cy="355" r="3"/>
+    <circle cx="435" cy="385" r="3"/><circle cx="505" cy="415" r="3"/><circle cx="555" cy="455" r="3"/>
+  </g>
+  <!-- Pumpkin, sunflower, flax, black sesame seeds on crust -->
+  <g>
+    <ellipse cx="225" cy="255" rx="8" ry="4" fill="#5D7D4E" transform="rotate(-25 225 255)"/>
+    <ellipse cx="275" cy="242" rx="9" ry="4" fill="#E8D1A7" transform="rotate(15 275 242)"/>
+    <ellipse cx="320" cy="252" rx="8" ry="4" fill="#5D7D4E" transform="rotate(-12 320 252)"/>
+    <ellipse cx="245" cy="300" rx="8" ry="4" fill="#E8D1A7" transform="rotate(22 245 300)"/>
+    <ellipse cx="295" cy="295" rx="8" ry="4" fill="#2A2018" transform="rotate(-18 295 295)"/>
+    <ellipse cx="215" cy="345" rx="8" ry="4" fill="#D49B54" transform="rotate(30 215 345)"/>
+    <ellipse cx="268" cy="352" rx="9" ry="4" fill="#5D7D4E" transform="rotate(-10 268 352)"/>
+    <ellipse cx="315" cy="340" rx="7" ry="3" fill="#2A2018" transform="rotate(18 315 340)"/>
+    <ellipse cx="240" cy="395" rx="8" ry="4" fill="#E8D1A7" transform="rotate(-22 240 395)"/>
+    <ellipse cx="298" cy="392" rx="8" ry="4" fill="#D49B54" transform="rotate(12 298 392)"/>
+  </g>
+</svg>

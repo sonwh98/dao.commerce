@@ -39,6 +39,27 @@
       "create-order"
       (let [oid (store/create-order! st (assoc effect :now-ms (clock-fn)))]
         {:order-saved oid})
+
+      ("add-product" "toggle-product" "add-stock" "update-order-status")
+      (if-not (store/admin-user? st (:wallet effect) (:auth effect))
+        {:admin-rejected "Admin access required."}
+        (case (:op effect)
+          "add-product"
+          (let [slug (store/add-product! st effect)]
+            {:admin-saved (str "Published \"" (:name effect) "\" (" slug ") to storefront.")})
+
+          "toggle-product"
+          (let [avail? (store/toggle-product-availability! st (:slug effect))]
+            {:admin-saved (str "Product " (:slug effect) " is now " (if avail? "visible" "hidden") " on storefront.")})
+
+          "add-stock"
+          (let [new-stock (store/add-inventory-batch! st (:slug effect) (:delta effect) "merchant-bake-batch")]
+            {:admin-saved (str "Added +" (:delta effect) " bake batch to " (:slug effect) " (" new-stock " in stock).")})
+
+          "update-order-status"
+          (let [next-st (store/update-order-status! st (:order-id effect) (:status effect))]
+            {:admin-saved (str "Order " (:order-id effect) " marked as " next-st ".")})))
+
       {:order-rejected "Unknown storefront operation"})
     (catch #?(:clj clojure.lang.ExceptionInfo :default Exception) e
       {:order-rejected (or (:reason (ex-data e)) (.getMessage e))})

@@ -705,6 +705,175 @@ th {
   gap: 1rem;
 }
 
+/* Role Badges & Reactive Banners */
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.role-badge.role-admin {
+  background: var(--crust);
+  color: #FFFDF9;
+}
+
+.role-badge.role-customer {
+  background: var(--pine-deep);
+  color: #FFFDF9;
+}
+
+.role-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  border-radius: var(--radius-md);
+  margin-bottom: 1.25rem;
+  font-size: 0.88rem;
+  border: 1px solid var(--border);
+}
+
+.role-banner-admin {
+  background: #FDF0DC;
+  border-color: #E4C08A;
+  color: var(--crust-dark);
+}
+
+.role-banner-customer {
+  background: #EDF4EF;
+  border-color: #BFD5C5;
+  color: var(--pine-deep);
+}
+
+/* Login Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(25, 20, 16, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1.6rem 1.5rem;
+  box-shadow: 0 24px 60px rgba(25, 20, 16, 0.28);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.modal-header h2 {
+  font-family: var(--font-serif);
+  font-size: 1.75rem;
+  margin: 0;
+  color: var(--crust-dark);
+}
+
+.modal-close {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--ink-soft);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.modal-close:hover {
+  background: var(--oat);
+  color: var(--ink);
+}
+
+.modal-sub {
+  margin: 0 0 1.1rem;
+  font-size: 0.86rem;
+  color: var(--ink-soft);
+}
+
+.login-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.login-stack .btn {
+  width: 100%;
+  padding: 0.7rem 1rem;
+  font-size: 0.92rem;
+}
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 0.25rem 0;
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.btn-google {
+  background: #FFFFFF;
+  color: #1F1F1F;
+  border: 1px solid #DADCE0;
+}
+
+.btn-google:hover {
+  background: #F8F9FA;
+}
+
+.btn-facebook {
+  background: #1877F2;
+  color: #FFFFFF;
+  border-color: #166FE5;
+}
+
+.btn-facebook:hover {
+  background: #166FE5;
+}
+
+.provider-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-weight: 800;
+  font-size: 0.95rem;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 860px) {
   .hero {

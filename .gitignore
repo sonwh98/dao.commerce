@@ -1,5 +1,6 @@
 .cpcache/
 .jolt/
+.shadow-cljs/
 .nrepl-port
 target/
 *.log

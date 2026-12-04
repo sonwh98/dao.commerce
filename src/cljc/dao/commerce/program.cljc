@@ -10,7 +10,7 @@
   '[(let [ic (await/cursor in)]
       (do
         (def emit
-          (fn [page wallet cart category search selected flash-kind flash-msg effect]
+          (fn [page wallet auth cart category search selected flash-kind flash-msg effect]
             (await/>! out
               (assoc
                 (assoc
@@ -20,8 +20,10 @@
                         (assoc
                           (assoc
                             (assoc
-                              (assoc {} :page page)
-                              :wallet wallet)
+                              (assoc
+                                (assoc {} :page page)
+                                :wallet wallet)
+                              :auth auth)
                             :cart cart)
                           :category category)
                         :search search)
@@ -30,95 +32,189 @@
                   :flash-msg flash-msg)
                 :effect effect))))
         (def lp
-          (fn [page wallet cart category search selected]
+          (fn [page wallet auth cart category search selected]
             (let [x (await/<! ic)
                   s (get x :signals)
                   a (get s :act)
                   arg (get s :arg)]
               (if (get s :order-saved)
                 (do
-                  (emit "orders" wallet {} category search nil "success"
+                  (emit "orders" wallet auth {} category search nil "success"
                         (get s :order-saved)
                         nil)
-                  (lp "orders" wallet {} category search nil))
+                  (lp "orders" wallet auth {} category search nil))
                 (if (get s :order-rejected)
                   (do
-                    (emit page wallet cart category search selected "error" (get s :order-rejected) nil)
-                    (lp page wallet cart category search selected))
-                  (if (= a "nav")
+                    (emit page wallet auth cart category search selected "error" (get s :order-rejected) nil)
+                    (lp page wallet auth cart category search selected))
+                  (if (get s :admin-saved)
                     (do
-                      (emit arg wallet cart category search nil "" "" nil)
-                      (lp arg wallet cart category search nil))
-                    (if (= a "category")
+                      (emit page wallet auth cart category search selected "success" (get s :admin-saved) nil)
+                      (lp page wallet auth cart category search selected))
+                    (if (get s :admin-rejected)
                       (do
-                        (emit "catalog" wallet cart arg search nil "" "" nil)
-                        (lp "catalog" wallet cart arg search nil))
-                      (if (= a "search")
+                        (emit page wallet auth cart category search selected "error" (get s :admin-rejected) nil)
+                        (lp page wallet auth cart category search selected))
+                      (if (= a "nav")
                         (do
-                          (emit "catalog" wallet cart category (get s :q) nil "" "" nil)
-                          (lp "catalog" wallet cart category (get s :q) nil))
-                        (if (= a "item")
+                          (emit arg wallet auth cart category search nil "" "" nil)
+                          (lp arg wallet auth cart category search nil))
+                        (if (= a "category")
                           (do
-                            (emit "item" wallet cart category search arg "" "" nil)
-                            (lp "item" wallet cart category search arg))
-                          (if (= a "add")
-                            (let [c (assoc cart arg (+ 1 (get cart arg 0)))]
+                            (emit "catalog" wallet auth cart arg search nil "" "" nil)
+                            (lp "catalog" wallet auth cart arg search nil))
+                          (if (= a "search")
+                            (do
+                              (emit "catalog" wallet auth cart category (get s :q) nil "" "" nil)
+                              (lp "catalog" wallet auth cart category (get s :q) nil))
+                            (if (= a "item")
                               (do
-                                (emit page wallet c category search selected "success" "Added to your basket." nil)
-                                (lp page wallet c category search selected)))
-                            (if (= a "dec")
-                              (let [cur (get cart arg 0)
-                                    nxt (if (> cur 1) (- cur 1) 0)
-                                    c (assoc cart arg nxt)]
-                                (do
-                                  (emit page wallet c category search selected "" "" nil)
-                                  (lp page wallet c category search selected)))
-                              (if (= a "remove")
-                                (let [c (assoc cart arg 0)]
+                                (emit "item" wallet auth cart category search arg "" "" nil)
+                                (lp "item" wallet auth cart category search arg))
+                              (if (= a "add")
+                                (let [c (assoc cart arg (+ 1 (get cart arg 0)))]
                                   (do
-                                    (emit page wallet c category search selected "" "" nil)
-                                    (lp page wallet c category search selected)))
-                                (if (= a "clear-cart")
-                                  (do
-                                    (emit page wallet {} category search selected "" "" nil)
-                                    (lp page wallet {} category search selected))
-                                  (if (= a "wallet-connect")
-                                    (let [w (get s :wallet)]
+                                    (emit page wallet auth c category search selected "success" "Added to your basket." nil)
+                                    (lp page wallet auth c category search selected)))
+                                (if (= a "dec")
+                                  (let [cur (get cart arg 0)
+                                        nxt (if (> cur 1) (- cur 1) 0)
+                                        c (assoc cart arg nxt)]
+                                    (do
+                                      (emit page wallet auth c category search selected "" "" nil)
+                                      (lp page wallet auth c category search selected)))
+                                  (if (= a "remove")
+                                    (let [c (assoc cart arg 0)]
                                       (do
-                                        (emit page w cart category search selected "success" "Pera Wallet connected." nil)
-                                        (lp page w cart category search selected)))
-                                    (if (= a "wallet-disconnect")
+                                        (emit page wallet auth c category search selected "" "" nil)
+                                        (lp page wallet auth c category search selected)))
+                                    (if (= a "clear-cart")
                                       (do
-                                        (emit page nil cart category search selected "" "Pera Wallet disconnected." nil)
-                                        (lp page nil cart category search selected))
-                                      (if (= a "submit-order")
-                                        (let [w (if (get s :wallet) (get s :wallet) wallet)
-                                              eff (assoc
-                                                    (assoc
-                                                      (assoc
-                                                        (assoc
-                                                          (assoc
-                                                            (assoc
+                                        (emit page wallet auth {} category search selected "" "" nil)
+                                        (lp page wallet auth {} category search selected))
+                                      (if (= a "wallet-connect")
+                                        (let [w (get s :wallet)
+                                              au (if auth auth (assoc {} :provider "pera"))]
+                                          (do
+                                            (emit page w au cart category search selected "success" "Signed in with Pera Wallet." nil)
+                                            (lp page w au cart category search selected)))
+                                        (if (= a "social-login")
+                                          (let [au (assoc
+                                                     (assoc
+                                                       (assoc {} :provider (get s :provider))
+                                                       :name (get s :userName))
+                                                     :email (get s :userEmail))]
+                                            (do
+                                              (emit page wallet au cart category search selected "success" "Signed in." nil)
+                                              (lp page wallet au cart category search selected)))
+                                          (if (= a "idle-logout")
+                                            (do
+                                              (emit "catalog" nil nil cart category search nil "" "Signed out after 15 minutes of inactivity." nil)
+                                              (lp "catalog" nil nil cart category search nil))
+                                            (if (= a "logout")
+                                              (do
+                                                (emit "catalog" nil nil cart category search nil "" "Signed out." nil)
+                                                (lp "catalog" nil nil cart category search nil))
+                                              (if (= a "wallet-disconnect")
+                                                (do
+                                                  (emit "catalog" nil nil cart category search nil "" "Signed out." nil)
+                                                  (lp "catalog" nil nil cart category search nil))
+                                                (if (= a "admin-update-order-status")
+                                                  (let [eff (assoc
                                                               (assoc
                                                                 (assoc
-                                                                  (assoc {} :op "create-order")
-                                                                  :wallet w)
-                                                                :cart cart)
-                                                              :tx-id (get s :txId))
-                                                            :recipient (get s :recipient))
-                                                          :phone (get s :phone))
-                                                        :delivery-area (get s :deliveryArea))
-                                                      :delivery-address (get s :deliveryAddress))
-                                                    :notes (get s :notes))]
-                                          (do
-                                            (emit page w cart category search selected
-                                                  "" "Recording your Algorand order..." eff)
-                                            (lp page w cart category search selected)))
-                                        (do
-                                          (emit page wallet cart category search selected "" "" nil)
-                                          (lp page wallet cart category search selected))))))))))))))))))
-        (emit "catalog" nil {} "" "" nil "" "" nil)
-        (lp "catalog" nil {} "" "" nil)))])
+                                                                  (assoc
+                                                                    (assoc {} :op "update-order-status")
+                                                                    :wallet wallet)
+                                                                  :auth auth)
+                                                                :order-id arg)
+                                                              :status (get s :status))]
+                                                    (do
+                                                      (emit page wallet auth cart category search selected "" "Updating order status..." eff)
+                                                      (lp page wallet auth cart category search selected)))
+                                                  (if (= a "admin-toggle-product")
+                                                    (let [eff (assoc
+                                                                (assoc
+                                                                  (assoc
+                                                                    (assoc {} :op "toggle-product")
+                                                                    :wallet wallet)
+                                                                  :auth auth)
+                                                                :slug arg)]
+                                                      (do
+                                                        (emit page wallet auth cart category search selected "" "Updating product visibility..." eff)
+                                                        (lp page wallet auth cart category search selected)))
+                                                    (if (= a "admin-add-stock")
+                                                      (let [eff (assoc
+                                                                  (assoc
+                                                                    (assoc
+                                                                      (assoc
+                                                                        (assoc {} :op "add-stock")
+                                                                        :wallet wallet)
+                                                                      :auth auth)
+                                                                    :slug arg)
+                                                                  :delta 5)]
+                                                        (do
+                                                          (emit page wallet auth cart category search selected "" "Adding Saigon bake batch to inventory stream..." eff)
+                                                          (lp page wallet auth cart category search selected)))
+                                                      (if (= a "admin-add-product")
+                                                        (let [eff (assoc
+                                                                    (assoc
+                                                                      (assoc
+                                                                        (assoc
+                                                                          (assoc
+                                                                            (assoc
+                                                                              (assoc
+                                                                                (assoc
+                                                                                  (assoc
+                                                                                    (assoc
+                                                                                      (assoc
+                                                                                        (assoc
+                                                                                          (assoc
+                                                                                            (assoc {} :op "add-product")
+                                                                                            :wallet wallet)
+                                                                                          :auth auth)
+                                                                                        :name (get s :pName))
+                                                                                      :kind (get s :pKind))
+                                                                                    :category (get s :pCategory))
+                                                                                  :price-algo (get s :pAlgo))
+                                                                                :price-vnd (get s :pVnd))
+                                                                              :unit (get s :pUnit))
+                                                                            :stock (get s :pStock))
+                                                                          :description (get s :pDesc))
+                                                                        :ingredients (get s :pIngredients))
+                                                                      :image (get s :pImage))
+                                                                    :fulfillment (get s :pFulfillment))]
+                                                          (do
+                                                            (emit "admin-products" wallet auth cart category search nil "" "Publishing product to catalog stream..." eff)
+                                                            (lp "admin-products" wallet auth cart category search nil)))
+                                                        (if (= a "submit-order")
+                                                          (let [w (if (get s :wallet) (get s :wallet) wallet)
+                                                                eff (assoc
+                                                                      (assoc
+                                                                        (assoc
+                                                                          (assoc
+                                                                            (assoc
+                                                                              (assoc
+                                                                                (assoc
+                                                                                  (assoc
+                                                                                    (assoc {} :op "create-order")
+                                                                                    :wallet w)
+                                                                                  :cart cart)
+                                                                                :tx-id (get s :txId))
+                                                                              :recipient (get s :recipient))
+                                                                            :phone (get s :phone))
+                                                                          :delivery-area (get s :deliveryArea))
+                                                                        :delivery-address (get s :deliveryAddress))
+                                                                      :notes (get s :notes))]
+                                                            (do
+                                                              (emit page w auth cart category search selected
+                                                                    "" "Recording your Algorand order..." eff)
+                                                              (lp page w auth cart category search selected)))
+                                                          (do
+                                                            (emit page wallet auth cart category search selected "" "" nil)
+                                                            (lp page wallet auth cart category search selected)))))))))))))))))))))))))))
+        (emit "catalog" nil nil {} "" "" nil "" "" nil)
+        (lp "catalog" nil nil {} "" "" nil)))])
 
 (def shop-program
   (await/go* shop-forms {}))

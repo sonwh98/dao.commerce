@@ -27,22 +27,31 @@
    - authoritative domain streams (`:catalog`, `:inventory`, `:orders`)
    - `dao.space` + `dao.jing` indexer interpreter (`:mem` or `:dht`)
    - HTML catalog & inventory materializer interpreter"
-  [{:keys [mode dht-opts seed-products merchant-wallet admin-wallets network]
+  [{:keys [mode dht-opts seed-products merchant-wallet admin-wallets admin-emails
+           network google-client-id facebook-app-id]
     :or {mode :mem
          seed-products streams/seed-products
          network "testnet"
          merchant-wallet "FLOURISH7777777777777777777777777777777777777777777777777A"
-         admin-wallets #{}}}]
+         admin-wallets #{}
+         admin-emails #{"admin@flourish.vn"}}}]
   (let [s (streams/create-domain-streams {:products seed-products})
         idx (indexer/create-indexer s {:mode mode :dht-opts dht-opts})
         mat (catalog-view/create-materializer s)
+        norm-emails (->> admin-emails
+                         (map #(str/lower-case (str/trim (str %))))
+                         (remove str/blank?)
+                         set)
         store {:mode mode
                :streams s
                :indexer idx
                :catalog-view mat
                :config {:network network
                         :merchant-wallet merchant-wallet
-                        :admin-wallets (set admin-wallets)}}]
+                        :admin-wallets (set admin-wallets)
+                        :admin-emails norm-emails
+                        :google-client-id (str (or google-client-id ""))
+                        :facebook-app-id (str (or facebook-app-id ""))}}]
     ;; Initial interpreter pass over seeded streams
     (indexer/step! idx 1)
     (catalog-view/step! mat)
@@ -75,6 +84,29 @@
   (let [allow (get-in store [:config :admin-wallets])]
     (and (valid-algo-address? wallet)
          (or (empty? allow) (contains? allow wallet)))))
+
+(defn admin-user?
+  "Returns true when the logged-in user (via Pera wallet or social login email)
+   matches the store's configured admin wallets or admin emails."
+  [store wallet auth]
+  (let [allow-wallets (get-in store [:config :admin-wallets])
+        allow-emails (get-in store [:config :admin-emails])
+        email (some-> (:email auth) str str/trim str/lower-case)]
+    (boolean
+      (or (and (valid-algo-address? wallet)
+               (seq allow-wallets)
+               (contains? allow-wallets wallet))
+          (and (not (str/blank? email))
+               (seq allow-emails)
+               (contains? allow-emails email))))))
+
+(defn user-role
+  "Classify the active session as `:admin`, `:customer`, or `:guest`."
+  [store wallet auth]
+  (cond
+    (admin-user? store wallet auth) :admin
+    (or (valid-algo-address? wallet) (and (map? auth) (some? (:provider auth)))) :customer
+    :else :guest))
 
 ;; ---------------------------------------------------------------------------
 ;; Reads (from the Materialized Views)

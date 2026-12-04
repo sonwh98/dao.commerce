@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Stone-Milled Khorasan and Rye Flour Trio">
+  <defs>
+    <linearGradient id="bg5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E5DAC8"/>
+      <stop offset="100%" stop-color="#C8B69B"/>
+    </linearGradient>
+    <linearGradient id="kraft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#C79E6B"/>
+      <stop offset="100%" stop-color="#9A7245"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="360" fill="url(#bg5)"/>
+  <rect y="340" width="800" height="260" fill="#6A482F"/>
+  <!-- Three kraft flour sacks -->
+  <g>
+    <!-- Bag 1: Golden Khorasan -->
+    <rect x="95" y="210" width="180" height="245" rx="22" fill="url(#kraft)" stroke="#75522E" stroke-width="3"/>
+    <ellipse cx="185" cy="215" rx="78" ry="26" fill="#E8C97E" stroke="#75522E" stroke-width="3"/>
+    <path d="M135 160 L175 215" stroke="#B6834D" stroke-width="14" stroke-linecap="round"/>
+
+    <!-- Bag 2: Dark Rye -->
+    <rect x="310" y="210" width="180" height="245" rx="22" fill="url(#kraft)" stroke="#75522E" stroke-width="3"/>
+    <ellipse cx="400" cy="215" rx="78" ry="26" fill="#BFB29E" stroke="#75522E" stroke-width="3"/>
+    <path d="M445 155 L410 215" stroke="#B6834D" stroke-width="14" stroke-linecap="round"/>
+
+    <!-- Bag 3: Red Fife -->
+    <rect x="525" y="210" width="180" height="245" rx="22" fill="url(#kraft)" stroke="#75522E" stroke-width="3"/>
+    <ellipse cx="615" cy="215" rx="78" ry="26" fill="#DEC4A4" stroke="#75522E" stroke-width="3"/>
+    <path d="M665 155 L625 215" stroke="#B6834D" stroke-width="14" stroke-linecap="round"/>
+  </g>
+  <!-- Scattered wheat ears & flour -->
+  <g fill="#E6BE73" stroke="#9E7334" stroke-width="1.5">
+    <ellipse cx="120" cy="500" rx="14" ry="5" transform="rotate(-20 120 500)"/>
+    <ellipse cx="152" cy="492" rx="14" ry="5" transform="rotate(-15 152 492)"/>
+    <ellipse cx="185" cy="498" rx="14" ry="5" transform="rotate(-10 185 498)"/>
+    <ellipse cx="620" cy="498" rx="14" ry="5" transform="rotate(15 620 498)"/>
+    <ellipse cx="655" cy="492" rx="14" ry="5" transform="rotate(20 655 492)"/>
+  </g>
+  <ellipse cx="400" cy="515" rx="90" ry="18" fill="#F8F1E5" opacity="0.45"/>
+</svg>

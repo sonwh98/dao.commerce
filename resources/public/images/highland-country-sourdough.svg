@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Highland Country Sourdough">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#DCE7DF"/>
+      <stop offset="65%" stop-color="#C2D4C7"/>
+      <stop offset="100%" stop-color="#9BB5A3"/>
+    </linearGradient>
+    <radialGradient id="crust" cx="45%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#DF9E53"/>
+      <stop offset="55%" stop-color="#A85B28"/>
+      <stop offset="100%" stop-color="#5E2E14"/>
+    </radialGradient>
+    <linearGradient id="table" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6B442A"/>
+      <stop offset="100%" stop-color="#432817"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="360" fill="url(#sky)"/>
+  <!-- Misty Da Lat pine hills -->
+  <path d="M0 240 Q180 150 380 215 T800 190 L800 360 L0 360 Z" fill="#6F8C78" opacity="0.55"/>
+  <path d="M0 285 Q240 210 500 265 T800 240 L800 360 L0 360 Z" fill="#3B5946" opacity="0.72"/>
+  <ellipse cx="420" cy="245" rx="340" ry="38" fill="#FAF5EC" opacity="0.38"/>
+  <!-- Rustic wooden table -->
+  <rect y="340" width="800" height="260" fill="url(#table)"/>
+  <line x1="0" y1="340" x2="800" y2="340" stroke="#8C5F3E" stroke-width="3"/>
+  <!-- Oatmeal linen cloth -->
+  <path d="M120 430 Q400 390 680 435 L730 555 Q400 580 80 545 Z" fill="#EFE4D1" stroke="#D7C5AA" stroke-width="2"/>
+  <!-- Shadow -->
+  <ellipse cx="400" cy="485" rx="205" ry="44" fill="#3D2414" opacity="0.32"/>
+  <!-- Sourdough boule -->
+  <path d="M205 460 C205 315, 295 250, 400 250 C505 250, 595 315, 595 460 C595 505, 505 520, 400 520 C295 520, 205 505, 205 460 Z" fill="url(#crust)"/>
+  <!-- Caramelized ear score -->
+  <path d="M295 305 Q400 265 510 340 Q435 375 315 355 Z" fill="#E8B978" stroke="#6E3514" stroke-width="4"/>
+  <path d="M315 315 Q405 290 485 338" fill="none" stroke="#FFF6E8" stroke-width="3" opacity="0.75"/>
+  <!-- Flour dusting -->
+  <g fill="#FFF9F0" opacity="0.55">
+    <ellipse cx="290" cy="395" rx="52" ry="18" transform="rotate(-14 290 395)"/>
+    <ellipse cx="505" cy="405" rx="46" ry="15" transform="rotate(12 505 405)"/>
+    <circle cx="260" cy="360" r="4"/><circle cx="275" cy="350" r="3"/><circle cx="525" cy="375" r="4"/>
+  </g>
+  <!-- Wheat stalk accent -->
+  <g stroke="#E3B76B" stroke-width="3" fill="#E8C27A">
+    <path d="M110 515 Q160 475 210 455" fill="none"/>
+    <ellipse cx="145" cy="482" rx="10" ry="4" transform="rotate(-35 145 482)"/>
+    <ellipse cx="168" cy="468" rx="10" ry="4" transform="rotate(-30 168 468)"/>
+    <ellipse cx="192" cy="458" rx="10" ry="4" transform="rotate(-25 192 458)"/>
+  </g>
+</svg>

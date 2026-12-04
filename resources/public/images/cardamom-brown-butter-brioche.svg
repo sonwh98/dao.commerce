@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Cardamom Brown-Butter Morning Knots">
+  <defs>
+    <linearGradient id="bg4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F6EDE0"/>
+      <stop offset="100%" stop-color="#E3D2BC"/>
+    </linearGradient>
+    <radialGradient id="knot" cx="42%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#E8A959"/>
+      <stop offset="65%" stop-color="#B06224"/>
+      <stop offset="100%" stop-color="#6B3411"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg4)"/>
+  <!-- Table -->
+  <rect y="330" width="800" height="270" fill="#8C6240"/>
+  <!-- Stoneware ceramic plate -->
+  <ellipse cx="400" cy="415" rx="265" ry="110" fill="#DDD3C2" stroke="#B7A690" stroke-width="5"/>
+  <ellipse cx="400" cy="408" rx="228" ry="86" fill="#EFE7D9"/>
+  <!-- Three twisted cardamom knots -->
+  <g stroke="#5F2E10" stroke-width="3">
+    <ellipse cx="305" cy="375" rx="88" ry="62" fill="url(#knot)"/>
+    <path d="M235 372 Q305 322 375 378" fill="none" stroke="#F3C98B" stroke-width="6"/>
+    <path d="M250 398 Q312 355 365 398" fill="none" stroke="#F3C98B" stroke-width="5"/>
+
+    <ellipse cx="495" cy="375" rx="88" ry="62" fill="url(#knot)"/>
+    <path d="M425 372 Q495 322 565 378" fill="none" stroke="#F3C98B" stroke-width="6"/>
+    <path d="M440 398 Q502 355 555 398" fill="none" stroke="#F3C98B" stroke-width="5"/>
+
+    <ellipse cx="400" cy="415" rx="98" ry="70" fill="url(#knot)"/>
+    <path d="M322 405 Q400 348 478 412" fill="none" stroke="#F7D59C" stroke-width="7"/>
+    <path d="M335 436 Q405 385 468 438" fill="none" stroke="#F7D59C" stroke-width="6"/>
+  </g>
+  <!-- Cane sugar crystals -->
+  <g fill="#FFFDF8" opacity="0.9">
+    <rect x="372" y="372" width="6" height="6" rx="1"/><rect x="396" y="366" width="5" height="5" rx="1"/>
+    <rect x="420" y="376" width="6" height="6" rx="1"/><rect x="384" y="395" width="5" height="5" rx="1"/>
+    <rect x="298" y="346" width="5" height="5" rx="1"/><rect x="488" y="346" width="5" height="5" rx="1"/>
+  </g>
+  <!-- Green cardamom pods -->
+  <g fill="#7F9B65" stroke="#4D6639" stroke-width="2">
+    <ellipse cx="145" cy="520" rx="18" ry="9" transform="rotate(-25 145 520)"/>
+    <ellipse cx="185" cy="535" rx="16" ry="8" transform="rotate(18 185 535)"/>
+    <ellipse cx="645" cy="528" rx="17" ry="9" transform="rotate(-15 645 528)"/>
+  </g>
+</svg>
