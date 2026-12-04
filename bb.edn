@@ -2,7 +2,7 @@
  {run
   {:doc "Run the dao.star application (JVM default)"
    :task (System/exit
-           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "app.main" *command-line-args*)))}
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.commerce.main" *command-line-args*)))}
 
   build:jvm
   {:doc "Build the JVM uberjar at target/app.jar"
@@ -12,7 +12,7 @@
   run:jvm
   {:doc "Run the dao.star application on JVM"
    :task (System/exit
-           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "app.main" *command-line-args*)))}
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.commerce.main" *command-line-args*)))}
 
   build:jolt
   {:doc "Compile a standalone Jolt binary at target/app-jolt"
@@ -20,14 +20,14 @@
                         (str (System/getProperty "user.home") "/workspace/jolt/bin/jolt"))]
            (.mkdirs (java.io.File. "target"))
            (System/exit
-             (:exit (apply shell {:continue true} jolt "build" "-m" "app.main" "-o" "target/app-jolt" *command-line-args*))))}
+             (:exit (apply shell {:continue true} jolt "build" "-m" "dao.commerce.main" "-o" "target/app-jolt" *command-line-args*))))}
 
   run:jolt
   {:doc "Run the dao.star application on Jolt"
    :task (let [jolt (or (System/getenv "JOLT_EXE")
                         (str (System/getProperty "user.home") "/workspace/jolt/bin/jolt"))]
            (System/exit
-             (:exit (apply shell {:continue true} jolt "-Srepro" "-M:jolt" "-m" "app.main" *command-line-args*))))}
+             (:exit (apply shell {:continue true} jolt "-Srepro" "-M:jolt" "-m" "dao.commerce.main" *command-line-args*))))}
 
   build:node
   {:doc "Compile the Node.js target via shadow-cljs"

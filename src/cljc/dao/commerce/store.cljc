@@ -1,0 +1,308 @@
+(ns dao.commerce.store
+  "Flourish stream-native composition facade & transactor.
+   Authoritative state lives ONLY in append-only `dao.stream` logs (`dao.commerce.streams`).
+   Two independent peer interpreters materialize views from those streams:
+   1. `dao.commerce.indexer`      — folds datoms into `dao.space` covered B-trees & `dao.jing`
+   2. `dao.commerce.catalog-view` — folds datoms into pre-materialized HTML & live stock
+
+   Every mutation validates invariants and appends canonical
+   `{:dao.space/transaction {:t n :datoms [...]}}` records onto the domain streams."
+  (:require [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.indexer :as indexer]
+            [dao.commerce.streams :as streams]
+            [clojure.string :as str]
+            [dao.datom :as datom]))
+
+(def seed-products streams/seed-products)
+(def valid-order-statuses streams/valid-order-statuses)
+(def delivery-areas streams/delivery-areas)
+(def valid-algo-address? streams/valid-algo-address?)
+(def short-wallet streams/short-wallet)
+(def format-algo streams/format-algo)
+(def format-price-vnd streams/format-price-vnd)
+(def slugify streams/slugify)
+
+(defn create-store
+  "Construct the Flourish stream-native store composition:
+   - authoritative domain streams (`:catalog`, `:inventory`, `:orders`)
+   - `dao.space` + `dao.jing` indexer interpreter (`:mem` or `:dht`)
+   - HTML catalog & inventory materializer interpreter"
+  [{:keys [mode dht-opts seed-products merchant-wallet admin-wallets network]
+    :or {mode :mem
+         seed-products streams/seed-products
+         network "testnet"
+         merchant-wallet "FLOURISH7777777777777777777777777777777777777777777777777A"
+         admin-wallets #{}}}]
+  (let [s (streams/create-domain-streams {:products seed-products})
+        idx (indexer/create-indexer s {:mode mode :dht-opts dht-opts})
+        mat (catalog-view/create-materializer s)
+        store {:mode mode
+               :streams s
+               :indexer idx
+               :catalog-view mat
+               :config {:network network
+                        :merchant-wallet merchant-wallet
+                        :admin-wallets (set admin-wallets)}}]
+    ;; Initial interpreter pass over seeded streams
+    (indexer/step! idx 1)
+    (catalog-view/step! mat)
+    store))
+
+(defn step-store!
+  "Explicitly step both peer interpreters (`dao.space` indexer + HTML catalog
+   materializer) over the domain streams on the owner's turn.
+   Returns true when the materialized catalog/inventory HTML view changed."
+  [store now-ms]
+  (indexer/step! (:indexer store) now-ms)
+  (catalog-view/step! (:catalog-view store)))
+
+(defn close!
+  [store]
+  (indexer/close! (:indexer store)))
+
+(defn manifest-address
+  "Latest BLAKE3 `dao.space` manifest address materialized in `dao.jing`."
+  [store]
+  (indexer/manifest-address (:indexer store)))
+
+(defn published-db
+  "Durable `dao.space.query/published-db` read directly from `dao.jing`."
+  [store]
+  (indexer/published-db (:indexer store)))
+
+(defn admin-authorized?
+  [store wallet]
+  (let [allow (get-in store [:config :admin-wallets])]
+    (and (valid-algo-address? wallet)
+         (or (empty? allow) (contains? allow wallet)))))
+
+;; ---------------------------------------------------------------------------
+;; Reads (from the Materialized Views)
+;; ---------------------------------------------------------------------------
+
+(defn list-products
+  "Products with live stock from the materialized catalog/inventory view."
+  [store]
+  (:products (catalog-view/snapshot (:catalog-view store))))
+
+(defn list-available-products
+  [store]
+  (:available (catalog-view/snapshot (:catalog-view store))))
+
+(defn get-product
+  [store slug]
+  (get-in (catalog-view/snapshot (:catalog-view store)) [:by-slug slug]))
+
+(defn list-categories
+  [store]
+  (:categories (catalog-view/snapshot (:catalog-view store))))
+
+(defn stock-for
+  [store slug]
+  (long (or (:stock (get-product store slug)) 0)))
+
+(defn list-orders
+  "Orders queried via Datalog over the `dao.space` indexer materialized view."
+  [store]
+  (indexer/query-orders (:indexer store)))
+
+(defn list-orders-by-wallet
+  [store wallet]
+  (indexer/query-orders-by-wallet (:indexer store) wallet))
+
+(defn get-order
+  [store order-id]
+  (indexer/query-order (:indexer store) order-id))
+
+;; ---------------------------------------------------------------------------
+;; Writes (Append Atomic Datom Transactions to Authoritative Domain Streams)
+;; ---------------------------------------------------------------------------
+
+(defn- unique-slug
+  [store base]
+  (let [taken (set (map :slug (list-products store)))]
+    (if-not (contains? taken base)
+      base
+      (loop [n 2]
+        (let [cand (str base "-" n)]
+          (if (contains? taken cand)
+            (recur (inc n))
+            cand))))))
+
+(defn add-product!
+  "Validate a new product/service and append its datoms to `catalog-stream`
+   and initial batch stock to `inventory-stream`."
+  [store {:keys [name kind category price-algo price-vnd unit stock description ingredients image fulfillment]}]
+  (let [name' (str/trim (str name))
+        _ (when (str/blank? name')
+            (throw (ex-info "Product name is required" {:reason "Product name is required"})))
+        algo-num (try (Double/parseDouble (str/trim (str price-algo)))
+                      (catch Exception _ -1.0))
+        _ (when (or (neg? algo-num) (zero? algo-num))
+            (throw (ex-info "Price in ALGO must be greater than 0"
+                            {:reason "Price in ALGO must be greater than 0"})))
+        microalgo (long (Math/round (* algo-num 1000000.0)))
+        vnd-num (try (Long/parseLong (str/replace (str (or price-vnd "0")) #"[^0-9]" ""))
+                     (catch Exception _ 0))
+        init-stock (let [raw (str/trim (str (or stock "10")))]
+                     (try (max 0 (Long/parseLong raw))
+                          (catch Exception _ 10)))
+        kind' (let [k (str/trim (str (or kind "bread")))]
+                (if (str/blank? k) "product" (str/lower-case k)))
+        cat' (let [c (str/trim (str (or category "Artisan Breads")))]
+               (if (str/blank? c) "General" c))
+        unit' (let [u (str/trim (str (or unit "1 item")))]
+                (if (str/blank? u) "1 item" u))
+        img' (let [i (str/trim (str (or image "")))]
+               (if (str/blank? i) "/images/flourish.jpg" i))
+        fulf' (let [f (str/trim (str (or fulfillment "")))]
+                (if (str/blank? f) "Saigon Bake -> Da Lat Cold-Chain" f))
+        s (unique-slug store (slugify name'))
+        st-streams (:streams store)
+        eid (streams/next-eid! st-streams)
+        t-cat (streams/next-t! st-streams)
+        cat-datoms [[eid :product/slug s t-cat datom/default-op]
+                    [eid :product/name name' t-cat datom/default-op]
+                    [eid :product/kind kind' t-cat datom/default-op]
+                    [eid :product/category cat' t-cat datom/default-op]
+                    [eid :product/price-microalgo microalgo t-cat datom/default-op]
+                    [eid :product/price-vnd vnd-num t-cat datom/default-op]
+                    [eid :product/unit unit' t-cat datom/default-op]
+                    [eid :product/description (str/trim (str (or description ""))) t-cat datom/default-op]
+                    [eid :product/ingredients (str/trim (str (or ingredients ""))) t-cat datom/default-op]
+                    [eid :product/image img' t-cat datom/default-op]
+                    [eid :product/fulfillment fulf' t-cat datom/default-op]
+                    [eid :product/available? true t-cat datom/default-op]]]
+    (streams/append-tx! (:catalog st-streams) t-cat cat-datoms)
+    (when (pos? init-stock)
+      (let [inv-eid (streams/next-eid! st-streams)
+            t-inv (streams/next-t! st-streams)]
+        (streams/append-tx! (:inventory st-streams) t-inv
+                            [[inv-eid :inventory/slug s t-inv datom/default-op]
+                             [inv-eid :inventory/delta init-stock t-inv datom/default-op]
+                             [inv-eid :inventory/reason "new-offering-batch" t-inv datom/default-op]])))
+    ;; Advance peer interpreters so immediate callers observe the new stream facts
+    (step-store! store t-cat)
+    s))
+
+(defn toggle-product-availability!
+  "Append retraction + new `:product/available?` assertion to `catalog-stream`."
+  [store slug]
+  (let [prod (get-product store slug)]
+    (when-not prod
+      (throw (ex-info "Product not found" {:reason "Product not found"})))
+    (let [cur-val (boolean (:available? prod))
+          next-val (not cur-val)
+          st-streams (:streams store)
+          t (streams/next-t! st-streams)]
+      (streams/append-tx! (:catalog st-streams) t
+                          [[(:eid prod) :product/available? cur-val t (:db/retract datom/reserved)]
+                           [(:eid prod) :product/available? next-val t datom/default-op]])
+      (step-store! store t)
+      next-val)))
+
+(defn add-inventory-batch!
+  "Append a positive bake-batch replenishment transaction to `inventory-stream`."
+  [store slug delta reason]
+  (let [prod (get-product store slug)
+        n (long (or delta 0))]
+    (when-not prod
+      (throw (ex-info "Product not found" {:reason "Product not found"})))
+    (when-not (pos? n)
+      (throw (ex-info "Batch quantity must be positive" {:reason "Batch quantity must be positive"})))
+    (let [st-streams (:streams store)
+          inv-eid (streams/next-eid! st-streams)
+          t (streams/next-t! st-streams)]
+      (streams/append-tx! (:inventory st-streams) t
+                          [[inv-eid :inventory/slug slug t datom/default-op]
+                           [inv-eid :inventory/delta n t datom/default-op]
+                           [inv-eid :inventory/reason (or reason "saigon-bake-batch") t datom/default-op]])
+      (step-store! store t)
+      (stock-for store slug))))
+
+(defn create-order!
+  "Validate Algorand wallet, tx-id, delivery details, and live inventory;
+   append the order datoms to `order-stream` and stock deductions to
+   `inventory-stream`."
+  [store {:keys [wallet cart recipient phone delivery-area delivery-address notes tx-id now-ms]}]
+  (let [wallet' (str/trim (str wallet))
+        _ (when-not (valid-algo-address? wallet')
+            (throw (ex-info "Connect a valid Algorand Pera Wallet address first"
+                            {:reason "Connect a valid Algorand Pera Wallet address first"})))
+        tx-id' (str/trim (str tx-id))
+        _ (when (< (count tx-id') 10)
+            (throw (ex-info "Missing Algorand payment transaction ID"
+                            {:reason "Missing Algorand payment transaction ID"})))
+        recip' (str/trim (str recipient))
+        phone' (str/trim (str phone))
+        addr' (str/trim (str delivery-address))
+        _ (when (or (str/blank? recip') (str/blank? phone') (str/blank? addr'))
+            (throw (ex-info "Recipient name, phone, and delivery address are required"
+                            {:reason "Recipient name, phone, and delivery address are required"})))
+        line-items (->> cart
+                        (keep (fn [[slug qty]]
+                                (let [q-num (long (or qty 0))
+                                      s (name slug)
+                                      prod (get-product store s)]
+                                  (when (and prod (:available? prod) (pos? q-num))
+                                    (when (> q-num (long (or (:stock prod) 0)))
+                                      (throw (ex-info (str "Only " (:stock prod) " left for " (:name prod))
+                                                      {:reason (str "Only " (:stock prod) " left for " (:name prod))})))
+                                    {:slug (:slug prod)
+                                     :name (:name prod)
+                                     :unit (:unit prod)
+                                     :qty q-num
+                                     :price-microalgo (:price-microalgo prod)
+                                     :price-vnd (:price-vnd prod)}))))
+                        vec)
+        _ (when (empty? line-items)
+            (throw (ex-info "Your cart is empty" {:reason "Your cart is empty"})))
+        total-algo (reduce + 0 (map #(* (:qty %) (:price-microalgo %)) line-items))
+        total-vnd (reduce + 0 (map #(* (:qty %) (:price-vnd %)) line-items))
+        st-streams (:streams store)
+        order-id (streams/next-order-id! st-streams)
+        order-eid (streams/next-eid! st-streams)
+        t-ord (streams/next-t! st-streams)
+        ts (long (or now-ms 1))
+        order-datoms [[order-eid :order/id order-id t-ord datom/default-op]
+                      [order-eid :order/wallet wallet' t-ord datom/default-op]
+                      [order-eid :order/items-edn (pr-str line-items) t-ord datom/default-op]
+                      [order-eid :order/total-microalgo total-algo t-ord datom/default-op]
+                      [order-eid :order/total-vnd total-vnd t-ord datom/default-op]
+                      [order-eid :order/recipient recip' t-ord datom/default-op]
+                      [order-eid :order/phone phone' t-ord datom/default-op]
+                      [order-eid :order/delivery-area (let [a (str/trim (str delivery-area))]
+                                                        (if (str/blank? a) "Da Lat — Xuan Truong" a)) t-ord datom/default-op]
+                      [order-eid :order/delivery-address addr' t-ord datom/default-op]
+                      [order-eid :order/notes (str/trim (str (or notes ""))) t-ord datom/default-op]
+                      [order-eid :order/tx-id tx-id' t-ord datom/default-op]
+                      [order-eid :order/status "paid" t-ord datom/default-op]
+                      [order-eid :order/created-ms ts t-ord datom/default-op]]
+        t-inv (streams/next-t! st-streams)
+        inv-datoms (vec
+                     (mapcat (fn [{:keys [slug qty]}]
+                               (let [ieid (streams/next-eid! st-streams)]
+                                 [[ieid :inventory/slug slug t-inv datom/default-op]
+                                  [ieid :inventory/delta (- (long qty)) t-inv datom/default-op]
+                                  [ieid :inventory/reason (str "order:" order-id) t-inv datom/default-op]]))
+                             line-items))]
+    (streams/append-tx! (:orders st-streams) t-ord order-datoms)
+    (streams/append-tx! (:inventory st-streams) t-inv inv-datoms)
+    (step-store! store ts)
+    order-id))
+
+(defn update-order-status!
+  "Append retraction + new `:order/status` assertion to `order-stream`."
+  [store order-id next-status]
+  (when-not (some #{next-status} valid-order-statuses)
+    (throw (ex-info "Invalid order status" {:reason "Invalid order status"})))
+  (let [order (get-order store order-id)]
+    (when-not order
+      (throw (ex-info "Order not found" {:reason "Order not found"})))
+    (let [st-streams (:streams store)
+          t (streams/next-t! st-streams)]
+      (streams/append-tx! (:orders st-streams) t
+                          [[(:eid order) :order/status (:status order) t (:db/retract datom/reserved)]
+                           [(:eid order) :order/status next-status t datom/default-op]])
+      (step-store! store t)
+      next-status)))

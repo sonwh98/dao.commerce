@@ -1,0 +1,207 @@
+(ns dao.commerce.indexer
+  "Peer Interpreter 1: The `dao.space` + `dao.jing` Indexer.
+   Observes `catalog-stream`, `inventory-stream`, and `order-stream` with its
+   own cursors, folds canonical `[e a v t m]` datoms into `dao.space.index`
+   covered B-trees (`:eavt`, `:aevt`, `:avet`, `:vaet`), publishes dirty node
+   blobs + manifest onto `jing-intake`, and steps `dao.jing/observe-step!` to
+   materialize them into `dao.jing.mem` (dev/test) or `dao.space.dht` (prod).
+
+   `dao.space` itself is a pure materialized view of the domain streams."
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
+            [dao.jing :as jing]
+            [dao.jing.mem :as jing-mem]
+            [dao.space.dht :as space-dht]
+            [dao.space.index :as index]
+            [dao.space.query :as q]
+            [dao.stream :as stream]))
+
+(defn- oldest-cursor
+  [h]
+  (:dao.stream/cursor (stream/cursor h :dao.stream/oldest)))
+
+(defn- drain-stream
+  [h cursor]
+  (loop [cur cursor
+         acc []]
+    (let [r (stream/next h cur)]
+      (if (= :dao.stream/ok (:dao.stream/outcome r))
+        (recur (:dao.stream/cursor r) (conj acc (:dao.stream/value r)))
+        {:cursor cur :values acc}))))
+
+(defn create-indexer
+  "Attach a `dao.space` + `dao.jing` indexer interpreter to `streams`.
+   Options:
+     :mode      :mem (default) or :dht
+     :dht-opts  passed to `dao.space.dht/join` when :mode is :dht"
+  [streams {:keys [mode dht-opts] :or {mode :mem}}]
+  (let [dht-node (when (= mode :dht) (space-dht/join dht-opts))
+        jing-store (if (= mode :dht)
+                     (space-dht/store dht-node)
+                     (jing-mem/create-content-mem))
+        intake (:jing-intake streams)
+        idx-sess (index/session {:mode :resolved
+                                 :schema {}
+                                 :intake intake
+                                 :branching-factor 32})
+        jing-obs (jing/observer-state [{:stream intake
+                                        :cursor (oldest-cursor intake)}])]
+    {:mode mode
+     :streams streams
+     :jing-store jing-store
+     :dht-node (atom dht-node)
+     :state (atom {:index-session idx-sess
+                   :jing-observer jing-obs
+                   :manifest-address nil
+                   :cursors {:catalog (oldest-cursor (:catalog streams))
+                             :inventory (oldest-cursor (:inventory streams))
+                             :orders (oldest-cursor (:orders streams))}})}))
+
+(defn- drain-jing-observer!
+  [jing-store obs-state]
+  (loop [obs obs-state
+         last-addr nil]
+    (let [res (jing/observe-step! jing-store obs)]
+      (if (= :dao.stream/ok (:signal res))
+        (recur (:state res) (:address res))
+        {:observer (:state res) :last-address last-addr}))))
+
+(defn step!
+  "Explicitly advance the indexer's cursors over `catalog`, `inventory`, and
+   `orders` streams, fold new transactions into `dao.space.index`, publish to
+   `jing-intake`, materialize into `dao.jing`, and step `dao.space.dht`."
+  [indexer now-ms]
+  (let [{:keys [streams jing-store state dht-node]} indexer
+        {:keys [index-session jing-observer cursors]} @state
+        c-drain (drain-stream (:catalog streams) (:catalog cursors))
+        i-drain (drain-stream (:inventory streams) (:inventory cursors))
+        o-drain (drain-stream (:orders streams) (:orders cursors))
+        all-batches (sort-by #(get-in % [:dao.space/transaction :t] 0)
+                             (concat (:values c-drain) (:values i-drain) (:values o-drain)))]
+    (when (seq all-batches)
+      (let [folded (reduce index/fold-batch index-session all-batches)
+            pub (index/publish! folded)
+            published-sess (:state pub)
+            manifest (get-in published-sess [:publish :manifest])
+            manifest-addr (when manifest (jing/segment-key manifest))
+            {:keys [observer]} (drain-jing-observer! jing-store jing-observer)]
+        (swap! state assoc
+               :index-session published-sess
+               :jing-observer observer
+               :manifest-address manifest-addr
+               :cursors {:catalog (:cursor c-drain)
+                         :inventory (:cursor i-drain)
+                         :orders (:cursor o-drain)})
+        (when-let [node @dht-node]
+          (reset! dht-node (space-dht/announce! node)))))
+    (when-let [node @dht-node]
+      (let [[node' _events] (space-dht/step node now-ms)]
+        (reset! dht-node node')))
+    indexer))
+
+(defn close!
+  [indexer]
+  (if-let [node @(:dht-node indexer)]
+    (space-dht/close! node)
+    (jing/close! (:jing-store indexer))))
+
+(defn db-value
+  "Live `dao.space.index` covered-tree query value for `dao.space.query/q`."
+  [indexer]
+  (index/db-value (:index-session @(:state indexer))))
+
+(defn manifest-address
+  "Latest BLAKE3 content address of the published `dao.space` manifest in `dao.jing`."
+  [indexer]
+  (:manifest-address @(:state indexer)))
+
+(defn published-db
+  "Construct a `dao.space.query/published-db` directly from `dao.jing` via the
+   latest manifest address—verifying durable content-addressed persistence."
+  [indexer]
+  (when-let [addr (manifest-address indexer)]
+    (q/published-db (:jing-store indexer) addr)))
+
+;; ---------------------------------------------------------------------------
+;; Datalog Queries over the `dao.space` Materialized View
+;; ---------------------------------------------------------------------------
+
+(defn query-products
+  [indexer]
+  (let [view (q/current (db-value indexer))
+        rows (-> (q/q '[:find ?e ?slug ?name ?kind ?cat ?algo ?vnd ?unit ?desc ?ing ?img ?fulf ?avail
+                        :keys eid slug name kind category price-microalgo price-vnd unit
+                              description ingredients image fulfillment available?
+                        :where
+                        [?e :product/slug ?slug]
+                        [?e :product/name ?name]
+                        [?e :product/kind ?kind]
+                        [?e :product/category ?cat]
+                        [?e :product/price-microalgo ?algo]
+                        [?e :product/price-vnd ?vnd]
+                        [?e :product/unit ?unit]
+                        [?e :product/description ?desc]
+                        [?e :product/ingredients ?ing]
+                        [?e :product/image ?img]
+                        [?e :product/fulfillment ?fulf]
+                        [?e :product/available? ?avail]]
+                      view)
+                 q/collect)]
+    (vec (sort-by :eid rows))))
+
+(defn query-stock-map
+  "Compute `{slug available-qty}` via Datalog over `inventory-stream` datoms."
+  [indexer]
+  (let [view (q/current (db-value indexer))
+        rows (-> (q/q '[:find ?e ?slug ?delta
+                        :where
+                        [?e :inventory/slug ?slug]
+                        [?e :inventory/delta ?delta]]
+                      view)
+                 q/collect)]
+    (reduce (fn [acc [_ slug delta]]
+              (update acc slug (fnil + 0) (long delta)))
+            {}
+            rows)))
+
+(defn- decode-order-row
+  [row]
+  (assoc row :items (try (edn/read-string (:items-edn row))
+                         (catch Exception _ []))))
+
+(defn query-orders
+  [indexer]
+  (let [view (q/current (db-value indexer))
+        rows (-> (q/q '[:find ?e ?oid ?wallet ?items ?algo ?vnd ?recip ?phone ?area ?addr ?notes ?tx ?status ?ts
+                        :keys eid id wallet items-edn total-microalgo total-vnd recipient
+                              phone delivery-area delivery-address notes tx-id status created-ms
+                        :where
+                        [?e :order/id ?oid]
+                        [?e :order/wallet ?wallet]
+                        [?e :order/items-edn ?items]
+                        [?e :order/total-microalgo ?algo]
+                        [?e :order/total-vnd ?vnd]
+                        [?e :order/recipient ?recip]
+                        [?e :order/phone ?phone]
+                        [?e :order/delivery-area ?area]
+                        [?e :order/delivery-address ?addr]
+                        [?e :order/notes ?notes]
+                        [?e :order/tx-id ?tx]
+                        [?e :order/status ?status]
+                        [?e :order/created-ms ?ts]]
+                      view)
+                 q/collect)]
+    (->> rows
+         (map decode-order-row)
+         (sort-by :created-ms >)
+         vec)))
+
+(defn query-orders-by-wallet
+  [indexer wallet]
+  (if (str/blank? (str wallet))
+    []
+    (vec (filter #(= wallet (:wallet %)) (query-orders indexer)))))
+
+(defn query-order
+  [indexer order-id]
+  (first (filter #(= order-id (:id %)) (query-orders indexer))))

@@ -15,10 +15,10 @@
     (b/copy-dir {:src-dirs ["src/clj" "src/cljc" "resources"]
                  :target-dir class-dir})
     (b/compile-clj {:basis basis
-                    :ns-compile '[app.main]
+                    :ns-compile '[dao.commerce.main]
                     :class-dir class-dir})
     (b/uber {:class-dir class-dir
              :uber-file uber-file
              :basis basis
-             :main 'app.main})
+             :main 'dao.commerce.main})
     (println "Built" uber-file)))

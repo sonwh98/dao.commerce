@@ -1,6 +1,4 @@
 [tools]
-# babashka backs the project's scripting surface (bb tasks / one-off peer
-# driving); pinned to the same version the datomworld repo gates its tooling
-# against, so a bb script written against one repo behaves identically in the
-# other.
+java = "21"
 babashka = "1.13.225"
+clojure = "1.12.4.1602"
