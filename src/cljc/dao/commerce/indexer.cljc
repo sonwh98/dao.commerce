@@ -36,9 +36,11 @@
      :dht-opts  passed to `dao.space.dht/join` when :mode is :dht"
   [streams {:keys [mode dht-opts] :or {mode :mem}}]
   (let [dht-node (when (= mode :dht) (space-dht/join dht-opts))
+        local-store (when dht-node (space-dht/local dht-node))
         jing-store (if (= mode :dht)
                      (space-dht/store dht-node)
                      (jing-mem/create-content-mem))
+        recovery (:recovery local-store)
         intake (:jing-intake streams)
         idx-sess (index/session {:mode :resolved
                                  :schema {}
@@ -48,14 +50,23 @@
                                         :cursor (oldest-cursor intake)}])]
     {:mode mode
      :streams streams
+     :local-store local-store
      :jing-store jing-store
+     :recovery recovery
      :dht-node (atom dht-node)
      :state (atom {:index-session idx-sess
                    :jing-observer jing-obs
-                   :manifest-address nil
+                   :manifest-address (:manifest recovery)
                    :cursors {:catalog (oldest-cursor (:catalog streams))
                              :inventory (oldest-cursor (:inventory streams))
-                             :orders (oldest-cursor (:orders streams))}})}))
+                             :orders (oldest-cursor (:orders streams))
+                             :baskets (oldest-cursor (:baskets streams))}})}))
+
+(defn recovered-datoms
+  "Datoms recovered from a durable directory store's persisted `HEAD`, or nil."
+  [indexer]
+  (let [ds (get-in indexer [:recovery :datoms])]
+    (when (seq ds) ds)))
 
 (defn- drain-jing-observer!
   [jing-store obs-state]
@@ -67,17 +78,19 @@
         {:observer (:state res) :last-address last-addr}))))
 
 (defn step!
-  "Explicitly advance the indexer's cursors over `catalog`, `inventory`, and
-   `orders` streams, fold new transactions into `dao.space.index`, publish to
-   `jing-intake`, materialize into `dao.jing`, and step `dao.space.dht`."
+  "Explicitly advance the indexer's cursors over `catalog`, `inventory`, `orders`,
+   and `baskets` streams, fold new transactions into `dao.space.index`, publish to
+   `jing-intake`, materialize into `dao.jing`, atomically update durable `HEAD`,
+   and step `dao.space.dht`."
   [indexer now-ms]
-  (let [{:keys [streams jing-store state dht-node]} indexer
+  (let [{:keys [streams local-store jing-store state dht-node]} indexer
         {:keys [index-session jing-observer cursors]} @state
         c-drain (drain-stream (:catalog streams) (:catalog cursors))
         i-drain (drain-stream (:inventory streams) (:inventory cursors))
         o-drain (drain-stream (:orders streams) (:orders cursors))
+        b-drain (drain-stream (:baskets streams) (:baskets cursors))
         all-batches (sort-by #(get-in % [:dao.space/transaction :t] 0)
-                             (concat (:values c-drain) (:values i-drain) (:values o-drain)))]
+                             (concat (:values c-drain) (:values i-drain) (:values o-drain) (:values b-drain)))]
     (when (seq all-batches)
       (let [folded (reduce index/fold-batch index-session all-batches)
             pub (index/publish! folded)
@@ -85,15 +98,18 @@
             manifest (get-in published-sess [:publish :manifest])
             manifest-addr (when manifest (jing/segment-key manifest))
             {:keys [observer]} (drain-jing-observer! jing-store jing-observer)]
+        (when (and manifest-addr (:head-fn local-store))
+          ((:head-fn local-store) manifest-addr))
         (swap! state assoc
                :index-session published-sess
                :jing-observer observer
                :manifest-address manifest-addr
                :cursors {:catalog (:cursor c-drain)
                          :inventory (:cursor i-drain)
-                         :orders (:cursor o-drain)})
-        (when-let [node @dht-node]
-          (reset! dht-node (space-dht/announce! node)))))
+                         :orders (:cursor o-drain)
+                         :baskets (:cursor b-drain)})
+        (when (and manifest-addr @dht-node)
+          (reset! dht-node (space-dht/announce! @dht-node manifest-addr)))))
     (when-let [node @dht-node]
       (let [[node' _events] (space-dht/step node now-ms)]
         (reset! dht-node node')))
@@ -205,3 +221,25 @@
 (defn query-order
   [indexer order-id]
   (first (filter #(= order-id (:id %)) (query-orders indexer))))
+
+(defn query-basket
+  "Query a persistent basket by `basket-id` from the `dao.space` materialized view."
+  [indexer basket-id]
+  (when-not (str/blank? (str basket-id))
+    (let [view (q/current (db-value indexer))
+          rows (-> (q/q '[:find ?e ?items-edn ?updated-ms
+                          :in $ ?bid
+                          :where
+                          [?e :basket/id ?bid]
+                          [?e :basket/items-edn ?items-edn]
+                          [?e :basket/updated-ms ?updated-ms]]
+                        view (str basket-id))
+                   q/collect)]
+      (when-let [[eid items-edn updated-ms] (first rows)]
+        {:eid eid
+         :id (str basket-id)
+         :items-edn items-edn
+         :items (try (let [m (edn/read-string items-edn)]
+                       (if (map? m) m {}))
+                     (catch Exception _ {}))
+         :updated-ms updated-ms}))))

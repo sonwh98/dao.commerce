@@ -2,7 +2,7 @@
 
 A stream-native artisan bakery and flexible e-commerce web application built on **`dao.star`** (`yin.vm` continuations + Datastar SSE), **`dao.stream`**, and **`dao.space` + `dao.jing`**, with **Google OAuth 2.0**, **Facebook Login**, and **Algorand Pera Wallet Connect**.
 
-Crafted in Saigon and delivered chilled to misty **Da Lat, Vietnam**—designed for artisan breads, wholesome heritage grains, pantry goods, workshops, and subscriptions.
+Crafted in small batches and delivered chilled to misty **Da Lat, Vietnam**—designed for artisan breads, wholesome heritage grains, pantry goods, workshops, and subscriptions.
 
 ## Features
 

@@ -35,8 +35,11 @@
          merchant-wallet "DAOCOMMERCE7777777777777777777777777777777777777777777777A"
          admin-wallets #{}
          admin-emails #{"admin@dao.commerce"}}}]
-  (let [s (streams/create-domain-streams {:products seed-products})
+  (let [s (streams/create-empty-domain-streams)
         idx (indexer/create-indexer s {:mode mode :dht-opts dht-opts})
+        _ (if-let [recovered (indexer/recovered-datoms idx)]
+            (streams/restore-domain-streams! s recovered)
+            (streams/seed-domain-streams! s {:products seed-products}))
         mat (catalog-view/create-materializer s)
         norm-emails (->> admin-emails
                          (map #(str/lower-case (str/trim (str %))))
@@ -52,7 +55,7 @@
                         :admin-emails norm-emails
                         :google-client-id (str (or google-client-id ""))
                         :facebook-app-id (str (or facebook-app-id ""))}}]
-    ;; Initial interpreter pass over seeded streams
+    ;; Initial interpreter pass over seeded or recovered streams
     (indexer/step! idx 1)
     (catalog-view/step! mat)
     store))
@@ -146,6 +149,49 @@
   [store order-id]
   (indexer/query-order (:indexer store) order-id))
 
+(defn customer-key
+  "Derive the canonical authenticated customer identity for orders:
+   Algorand wallet address when connected, otherwise `email:<email>` or `user:<provider>:<name>`."
+  [wallet auth]
+  (let [email (some-> (:email auth) str str/trim str/lower-case)
+        provider (some-> (:provider auth) str str/trim str/lower-case)
+        uname (some-> (:name auth) str str/trim)]
+    (cond
+      (valid-algo-address? wallet) (str/trim wallet)
+      (not (str/blank? email)) (str "email:" email)
+      (not (str/blank? provider)) (str "user:" provider ":" (if (str/blank? uname) "anon" uname))
+      :else nil)))
+
+(defn list-orders-for-user
+  "Orders queried via `dao.space` matching the logged-in user's wallet and/or social login identity."
+  [store wallet auth]
+  (let [ids (set (remove str/blank?
+                         [(when (valid-algo-address? wallet) (str/trim wallet))
+                          (customer-key nil auth)]))] 
+    (if (empty? ids)
+      []
+      (vec (filter #(contains? ids (:wallet %)) (list-orders store))))))
+
+(defn basket-key
+  "Derive the canonical persistent basket key for a session in `dao.space`:
+   authenticated Algorand wallet > authenticated email > authenticated user > guest basket id."
+  [wallet auth guest-basket-id]
+  (let [email (some-> (:email auth) str str/trim str/lower-case)
+        provider (some-> (:provider auth) str str/trim str/lower-case)
+        uname (some-> (:name auth) str str/trim)
+        guest (some-> guest-basket-id str str/trim)]
+    (cond
+      (valid-algo-address? wallet) (str "wallet:" (str/trim wallet))
+      (not (str/blank? email)) (str "email:" email)
+      (not (str/blank? provider)) (str "user:" provider ":" (if (str/blank? uname) "anon" uname))
+      (not (str/blank? guest)) guest
+      :else nil)))
+
+(defn get-basket
+  "Read a persistent basket map `{slug qty}` from `dao.space`."
+  [store basket-id]
+  (or (:items (indexer/query-basket (:indexer store) basket-id)) {}))
+
 ;; ---------------------------------------------------------------------------
 ;; Writes (Append Atomic Datom Transactions to Authoritative Domain Streams)
 ;; ---------------------------------------------------------------------------
@@ -188,7 +234,7 @@
         img' (let [i (str/trim (str (or image "")))]
                (if (str/blank? i) "/images/dao-commerce.jpg" i))
         fulf' (let [f (str/trim (str (or fulfillment "")))]
-                (if (str/blank? f) "Saigon Bake -> Da Lat Cold-Chain" f))
+                (if (str/blank? f) "Da Lat Bake -> Local Cold-Chain" f))
         s (unique-slug store (slugify name'))
         st-streams (:streams store)
         eid (streams/next-eid! st-streams)
@@ -248,7 +294,7 @@
       (streams/append-tx! (:inventory st-streams) t
                           [[inv-eid :inventory/slug slug t datom/default-op]
                            [inv-eid :inventory/delta n t datom/default-op]
-                           [inv-eid :inventory/reason (or reason "saigon-bake-batch") t datom/default-op]])
+                           [inv-eid :inventory/reason (or reason "bake-batch") t datom/default-op]])
       (step-store! store t)
       (stock-for store slug))))
 
@@ -323,6 +369,69 @@
     (step-store! store ts)
     order-id))
 
+(defn buy-order!
+  "Record a one-click basket Buy order in `dao.space` for any authenticated user
+   (Google, Facebook, or Pera Wallet) and deduct purchased stock from inventory."
+  [store {:keys [wallet auth cart now-ms]}]
+  (let [cust-id (customer-key wallet auth)
+        _ (when (str/blank? (str cust-id))
+            (throw (ex-info "Please sign in to complete your purchase."
+                            {:reason "Please sign in to complete your purchase."})))
+        line-items (->> cart
+                        (keep (fn [[slug qty]]
+                                (let [q-num (long (or qty 0))
+                                      s (name slug)
+                                      prod (get-product store s)]
+                                  (when (and prod (:available? prod) (pos? q-num))
+                                    (when (> q-num (long (or (:stock prod) 0)))
+                                      (throw (ex-info (str "Only " (:stock prod) " left for " (:name prod))
+                                                      {:reason (str "Only " (:stock prod) " left for " (:name prod))})))
+                                    {:slug (:slug prod)
+                                     :name (:name prod)
+                                     :unit (:unit prod)
+                                     :qty q-num
+                                     :price-microalgo (:price-microalgo prod)
+                                     :price-vnd (:price-vnd prod)}))))
+                        vec)
+        _ (when (empty? line-items)
+            (throw (ex-info "Your basket is empty" {:reason "Your basket is empty"})))
+        total-algo (reduce + 0 (map #(* (:qty %) (:price-microalgo %)) line-items))
+        total-vnd (reduce + 0 (map #(* (:qty %) (:price-vnd %)) line-items))
+        st-streams (:streams store)
+        order-id (streams/next-order-id! st-streams)
+        order-eid (streams/next-eid! st-streams)
+        t-ord (streams/next-t! st-streams)
+        ts (long (or now-ms 1))
+        recip (or (not-empty (str/trim (str (:name auth))))
+                  (not-empty (str/trim (str (:email auth))))
+                  (when (valid-algo-address? wallet) (short-wallet wallet))
+                  "Customer")
+        order-datoms [[order-eid :order/id order-id t-ord datom/default-op]
+                      [order-eid :order/wallet cust-id t-ord datom/default-op]
+                      [order-eid :order/items-edn (pr-str line-items) t-ord datom/default-op]
+                      [order-eid :order/total-microalgo total-algo t-ord datom/default-op]
+                      [order-eid :order/total-vnd total-vnd t-ord datom/default-op]
+                      [order-eid :order/recipient recip t-ord datom/default-op]
+                      [order-eid :order/phone "" t-ord datom/default-op]
+                      [order-eid :order/delivery-area "Da Lat — Local Delivery" t-ord datom/default-op]
+                      [order-eid :order/delivery-address "" t-ord datom/default-op]
+                      [order-eid :order/notes "" t-ord datom/default-op]
+                      [order-eid :order/tx-id (str "BUY-" order-id) t-ord datom/default-op]
+                      [order-eid :order/status "paid" t-ord datom/default-op]
+                      [order-eid :order/created-ms ts t-ord datom/default-op]]
+        t-inv (streams/next-t! st-streams)
+        inv-datoms (vec
+                     (mapcat (fn [{:keys [slug qty]}]
+                               (let [ieid (streams/next-eid! st-streams)]
+                                 [[ieid :inventory/slug slug t-inv datom/default-op]
+                                  [ieid :inventory/delta (- (long qty)) t-inv datom/default-op]
+                                  [ieid :inventory/reason (str "order:" order-id) t-inv datom/default-op]]))
+                             line-items))]
+    (streams/append-tx! (:orders st-streams) t-ord order-datoms)
+    (streams/append-tx! (:inventory st-streams) t-inv inv-datoms)
+    (step-store! store ts)
+    order-id))
+
 (defn update-order-status!
   "Append retraction + new `:order/status` assertion to `order-stream`."
   [store order-id next-status]
@@ -338,3 +447,35 @@
                            [(:eid order) :order/status next-status t datom/default-op]])
       (step-store! store t)
       next-status)))
+
+(defn- normalize-cart
+  [cart]
+  (into {} (keep (fn [[k v]]
+                   (let [q (long (or v 0))]
+                     (when (pos? q) [(name k) q])))
+                 (or cart {}))))
+
+(defn save-basket!
+  "Persist `cart` for `basket-id` as immutable datoms on `:baskets` stream and
+   materialize immediately into `dao.space` + `dao.jing`."
+  [store basket-id cart now-ms]
+  (let [bid (some-> basket-id str str/trim)]
+    (when-not (str/blank? bid)
+      (let [clean (normalize-cart cart)
+            edn-str (pr-str clean)
+            ts (long (or now-ms 1))
+            existing (indexer/query-basket (:indexer store) bid)
+            st-streams (:streams store)
+            t (streams/next-t! st-streams)
+            datoms (if existing
+                     [[(:eid existing) :basket/items-edn (:items-edn existing) t (:db/retract datom/reserved)]
+                      [(:eid existing) :basket/updated-ms (:updated-ms existing) t (:db/retract datom/reserved)]
+                      [(:eid existing) :basket/items-edn edn-str t datom/default-op]
+                      [(:eid existing) :basket/updated-ms ts t datom/default-op]]
+                     (let [eid (streams/next-eid! st-streams)]
+                       [[eid :basket/id bid t datom/default-op]
+                        [eid :basket/items-edn edn-str t datom/default-op]
+                        [eid :basket/updated-ms ts t datom/default-op]]))]
+        (streams/append-tx! (:baskets st-streams) t datoms)
+        (step-store! store t)
+        clean))))

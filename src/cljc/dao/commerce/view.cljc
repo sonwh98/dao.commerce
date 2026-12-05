@@ -1,124 +1,184 @@
 (ns dao.commerce.view
-  "Pure HTML and Datastar SSE projections for dao.commerce.
-   The catalog & live inventory HTML is pre-materialized by the independent
-   `dao.commerce.catalog-view` stream interpreter; `dao.space` order queries come from
-   the peer `dao.commerce.indexer` interpreter.
-   UI reacts to the authenticated user's role (`:guest`, `:customer`, `:admin`)."
+  "Pure Hiccup views (rendered via `stigmergy.ikota`) and Datastar SSE projections
+   for dao.commerce.
+   Aligned with Datom.world's second axiom: every domain projection (products, live
+   stock, categories, orders, baskets) is read strictly from the independent
+   `dao.commerce.catalog-view` stream interpreter snapshot—never querying `dao.space`
+   or `dao.commerce.indexer` during HTML construction."
   (:require [dao.commerce.catalog-view :as catalog-view]
             [dao.commerce.client-program :as client-program]
-            [dao.commerce.store :as store]
-            [clojure.string :as str]))
+            [dao.commerce.streams :as streams]
+            [clojure.string :as str]
+            [stigmergy.ikota :as ikota]))
 
-(defn esc
-  "Escape HTML text and attribute values."
-  [s]
-  (-> (str s)
-      (str/replace "&" "&amp;")
-      (str/replace "<" "&lt;")
-      (str/replace ">" "&gt;")
-      (str/replace "\"" "&quot;")
-      (str/replace "'" "&#39;")))
+(def esc catalog-view/esc)
+
+(defn render-hiccup
+  "Render a Hiccup data structure to an HTML string via `stigmergy.ikota`."
+  [hiccup]
+  (ikota/hiccup->html-str hiccup))
 
 (defn- sse-patch
-  [html-fragment]
-  (let [one-line (str/replace (str html-fragment) #"\r?\n" " ")]
+  [hiccup]
+  (let [one-line (str/replace (render-hiccup hiccup) #"\r?\n" " ")]
     (str "event: datastar-patch-elements\ndata: elements " one-line "\n\n")))
 
 (defn expired-sse
   [app-id reload-href]
   (sse-patch
-    (str "<div id=\"" (esc app-id) "\" class=\"container\">"
-         "<div class=\"panel\"><h2>Session refreshed</h2>"
-         "<p>Your dao.commerce session has timed out. Reload to reconnect with the bakery.</p>"
-         "<a class=\"btn btn-primary\" href=\"" (esc reload-href) "\">Return to dao.commerce</a>"
-         "</div></div>")))
+    [:div {:id (esc app-id) :class "container"}
+     [:div {:class "panel"}
+      [:h2 "Session refreshed"]
+      [:p "Your dao.commerce session has timed out. Reload to reconnect with the bakery."]
+      [:a {:class "btn btn-primary" :href (esc reload-href)} "Return to dao.commerce"]]]))
 
-(defn- importmap-html
-  [{:keys [pera-sdk-url algosdk-url]}]
-  (str "<script type=\"importmap\">"
-       "{\"imports\":{"
-       "\"@perawallet/connect\":\"" (esc pera-sdk-url) "\","
-       "\"algosdk\":\"" (esc algosdk-url) "\""
-       "}}"
-       "</script>"))
+;; ---------------------------------------------------------------------------
+;; Pure Role & Identity Helpers (from config + vm-out model only)
+;; ---------------------------------------------------------------------------
 
-(defn- login-modal-html
-  []
-  (str "<div id=\"login-modal\" class=\"modal-backdrop\" style=\"display:none;\" "
-       "role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"login-modal-title\" "
-       "onclick=\"if(event.target===this){window.DaoCommerceAuth?.closeModal();}\">"
-       "<div class=\"modal-card\">"
-       "<div class=\"modal-header\">"
-       "<h2 id=\"login-modal-title\">Sign in to dao.commerce</h2>"
-       "<button type=\"button\" class=\"modal-close\" aria-label=\"Close login dialog\" "
-       "onclick=\"window.DaoCommerceAuth?.closeModal()\">&times;</button>"
-       "</div>"
-       "<p class=\"modal-sub\">Choose how you would like to sign in. Inactive sessions automatically sign out after 15 minutes.</p>"
-       "<div id=\"login-modal-error\" class=\"notice error\" style=\"display:none;\"></div>"
-       "<div id=\"login-providers\" class=\"login-stack\">"
-       "<button type=\"button\" class=\"btn btn-google\" onclick=\"window.DaoCommerceAuth?.loginGoogle()\">"
-       "<span class=\"provider-icon\" aria-hidden=\"true\">G</span> Continue with Google"
-       "</button>"
-       "<button type=\"button\" class=\"btn btn-facebook\" onclick=\"window.DaoCommerceAuth?.loginFacebook()\">"
-       "<span class=\"provider-icon\" aria-hidden=\"true\">f</span> Continue with Facebook"
-       "</button>"
-       "<div class=\"login-divider\"><span>or Web3 wallet</span></div>"
-       "<button type=\"button\" class=\"btn btn-pera\" onclick=\"window.DaoCommerceAuth?.loginPera()\">"
-       "<span class=\"provider-icon\" aria-hidden=\"true\">&#9670;</span> Pera Wallet Connect"
-       "</button>"
-       "</div>"
-       "</div></div>"))
+(defn- admin-authorized-config?
+  [config wallet]
+  (let [allow (:admin-wallets config)]
+    (and (streams/valid-algo-address? wallet)
+         (or (empty? allow) (contains? allow wallet)))))
 
-(defn- page-shell
-  [{:keys [title token base-path network merchant-wallet google-client-id facebook-app-id
-           pera-sdk-url algosdk-url initial-html]}]
-  (let [sub-url (str base-path "/s/" token)]
-    (str "<!doctype html>"
-         "<html lang=\"en\">"
-         "<head>"
-         "<meta charset=\"utf-8\">"
-         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-         "<title>" (esc title) "</title>"
-         "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"
-         "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"
-         "<link href=\"https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap\" rel=\"stylesheet\">"
-         "<link rel=\"stylesheet\" href=\"/css/dao-commerce.css?v=2\">"
-         (importmap-html {:pera-sdk-url pera-sdk-url :algosdk-url algosdk-url})
-         "<script type=\"module\" src=\"/js/datastar.js\"></script>"
-         "<script defer src=\"/js/dao-commerce-client.js?v=2\"></script>"
-         "</head>"
-         "<body data-init=\"@get('" (esc sub-url) "', {retry: 'always'})\">"
-         "<div id=\"dao-commerce-config\" data-network=\"" (esc network)
-         "\" data-merchant-wallet=\"" (esc merchant-wallet)
-         "\" data-google-client-id=\"" (esc (or google-client-id ""))
-         "\" data-facebook-app-id=\"" (esc (or facebook-app-id ""))
-         "\" data-idle-timeout-ms=\"" client-program/default-idle-timeout-ms
-         "\" data-base-path=\"" (esc base-path) "\"></div>"
-         initial-html
-         (login-modal-html)
-         "</body></html>")))
+(defn- admin-user-config?
+  [config wallet auth]
+  (let [allow-wallets (:admin-wallets config)
+        allow-emails (:admin-emails config)
+        email (some-> (:email auth) str str/trim str/lower-case)]
+    (boolean
+      (or (and (streams/valid-algo-address? wallet)
+               (seq allow-wallets)
+               (contains? allow-wallets wallet))
+          (and (not (str/blank? email))
+               (seq allow-emails)
+               (contains? allow-emails email))))))
+
+(defn- user-role-config
+  [config wallet auth]
+  (cond
+    (admin-user-config? config wallet auth) :admin
+    (or (streams/valid-algo-address? wallet) (and (map? auth) (some? (:provider auth)))) :customer
+    :else :guest))
+
+(defn- customer-keys
+  [wallet auth]
+  (let [email (some-> (:email auth) str str/trim str/lower-case)
+        provider (some-> (:provider auth) str str/trim str/lower-case)
+        uname (some-> (:name auth) str str/trim)
+        auth-key (cond
+                   (not (str/blank? email)) (str "email:" email)
+                   (not (str/blank? provider)) (str "user:" provider ":" (if (str/blank? uname) "anon" uname))
+                   :else nil)]
+    (set (remove str/blank?
+                 [(when (streams/valid-algo-address? wallet) (str/trim wallet))
+                  auth-key]))))
+
+(defn- orders-for-user
+  [snap wallet auth]
+  (let [ids (customer-keys wallet auth)]
+    (if (empty? ids)
+      []
+      (vec (filter #(contains? ids (:wallet %)) (:orders snap))))))
+
+;; ---------------------------------------------------------------------------
+;; Shared Hiccup Components
+;; ---------------------------------------------------------------------------
+
+(defn- post-action-attrs
+  "Datastar click handler attribute map posting a static JSON act/arg payload."
+  ([base-path token act]
+   (post-action-attrs base-path token act nil))
+  ([base-path token act arg]
+   {"data-on:click" (str "$act='" (esc act) "'"
+                         (when (some? arg) (str "; $arg='" (esc arg) "'"))
+                         "; @post('" base-path "/k/" (esc token) "')")}))
 
 (defn- logo-img
   [cls alt]
-  (str "<img class=\"" cls "\" src=\"/images/dao-commerce.jpg\" alt=\"" (esc alt)
-       "\" onerror=\"this.onerror=null;this.src='/images/dao-commerce-emblem.svg';\">"))
+  [:img (cond-> {:src "/images/dao-commerce.jpg"
+                 :alt (esc alt)
+                 :onerror "this.onerror=null;this.src='/images/dao-commerce-emblem.svg';"}
+          (not (str/blank? cls)) (assoc :class cls))])
 
-(defn- post-action-attr
-  "Datastar click handler posting a static JSON act/arg payload."
-  ([base-path token act]
-   (post-action-attr base-path token act nil))
-  ([base-path token act arg]
-   (str "data-on:click=\"$act='" (esc act) "'"
-        (when (some? arg) (str "; $arg='" (esc arg) "'"))
-        "; @post('" base-path "/k/" token "')\"")))
+(defn- importmap-hiccup
+  [{:keys [pera-sdk-url algosdk-url]}]
+  [:script {:type "importmap"}
+   (str "{\"imports\":{"
+        "\"@perawallet/connect\":\"" (esc pera-sdk-url) "\","
+        "\"algosdk\":\"" (esc algosdk-url) "\""
+        "}}")])
+
+(defn- login-modal-hiccup
+  []
+  [:div {:id "login-modal"
+         :class "modal-backdrop"
+         :style {:display "none"}
+         :role "dialog"
+         :aria-modal "true"
+         :aria-labelledby "login-modal-title"
+         :onclick "if(event.target===this){window.DaoCommerceAuth?.closeModal();}"}
+   [:div {:class "modal-card"}
+    [:div {:class "modal-header"}
+     [:h2 {:id "login-modal-title"} "Sign in to dao.commerce"]
+     [:button {:type "button"
+               :class "modal-close"
+               :aria-label "Close login dialog"
+               :onclick "window.DaoCommerceAuth?.closeModal()"}
+      "&times;"]]
+    [:p {:class "modal-sub"}
+     "Choose how you would like to sign in. Inactive sessions automatically sign out after 15 minutes."]
+    [:div {:id "login-modal-error" :class "notice error" :style {:display "none"}}]
+    [:div {:id "login-providers" :class "login-stack"}
+     [:button {:type "button" :class "btn btn-google" :onclick "window.DaoCommerceAuth?.loginGoogle()"}
+      [:span {:class "provider-icon" :aria-hidden "true"} "G"]
+      " Continue with Google"]
+     [:button {:type "button" :class "btn btn-facebook" :onclick "window.DaoCommerceAuth?.loginFacebook()"}
+      [:span {:class "provider-icon" :aria-hidden "true"} "f"]
+      " Continue with Facebook"]
+     [:div {:class "login-divider"} [:span "or Web3 wallet"]]
+     [:button {:type "button" :class "btn btn-pera" :onclick "window.DaoCommerceAuth?.loginPera()"}
+      [:span {:class "provider-icon" :aria-hidden "true"} "&#9670;"]
+      " Pera Wallet Connect"]]]])
+
+(defn- page-shell
+  [{:keys [title token base-path network merchant-wallet google-client-id facebook-app-id
+           pera-sdk-url algosdk-url initial-hiccup]}]
+  (let [sub-url (str base-path "/s/" token)]
+    (str "<!doctype html>"
+         (render-hiccup
+           [:html {:lang "en"}
+            [:head
+             [:meta {:charset "utf-8"}]
+             [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
+             [:title (esc title)]
+             [:link {:rel "preconnect" :href "https://fonts.googleapis.com"}]
+             [:link {:rel "preconnect" :href "https://fonts.gstatic.com" :crossorigin "anonymous"}]
+             [:link {:href "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+                     :rel "stylesheet"}]
+             [:link {:rel "stylesheet" :href "/css/dao-commerce.css?v=3"}]
+             (importmap-hiccup {:pera-sdk-url pera-sdk-url :algosdk-url algosdk-url})
+             [:script {:type "module" :src "/js/datastar.js"}]
+             [:script {:defer "defer" :src "/js/dao-commerce-client.js?v=3"}]]
+            [:body {"data-init" (str "@get('" (esc sub-url) "', {retry: 'always'})")}
+             [:div {:id "dao-commerce-config"
+                    :data-network (esc network)
+                    :data-merchant-wallet (esc merchant-wallet)
+                    :data-google-client-id (esc (or google-client-id ""))
+                    :data-facebook-app-id (esc (or facebook-app-id ""))
+                    :data-idle-timeout-ms client-program/default-idle-timeout-ms
+                    :data-base-path (esc base-path)}]
+             initial-hiccup
+             (login-modal-hiccup)]]))))
 
 ;; ---------------------------------------------------------------------------
 ;; Customer & Reactive Admin Storefront Projection (/)
 ;; ---------------------------------------------------------------------------
 
 (defn- cart-summary
-  [st cart]
-  (let [catalog (into {} (map (juxt :slug identity) (store/list-available-products st)))
+  [snap cart]
+  (let [catalog (into {} (map (juxt :slug identity) (:available snap)))
         lines (->> cart
                    (keep (fn [[slug qty]]
                            (let [q (long (or qty 0))
@@ -145,409 +205,492 @@
       (and (not (str/blank? email)) (not (str/blank? provider)))
       (str (str/capitalize provider) " · " email)
 
-      (store/valid-algo-address? wallet)
-      (str "Pera · " (store/short-wallet wallet))
+      (streams/valid-algo-address? wallet)
+      (str "Pera · " (streams/short-wallet wallet))
 
       (not (str/blank? provider))
       (str/capitalize provider)
 
       :else "Signed In")))
 
-(defn- shop-header
-  [st token {:keys [page wallet auth]} cart-count]
-  (let [role (store/user-role st wallet auth)
+(defn- shop-header-hiccup
+  [config token {:keys [page wallet auth]} cart-count]
+  (let [role (user-role-config config wallet auth)
         logged-in? (not= :guest role)
         role-label (case role :admin "Admin" :customer "Customer" nil)]
-    (str "<div class=\"ribbon\">"
-         "<strong>dao.commerce Online Bakery</strong> · Stone-milled in Saigon, delivered chilled to misty <strong>Da Lat, VN</strong> · Pay with <strong>Algorand Pera Wallet</strong>"
-         "</div>"
-         "<header class=\"site-header\">"
-         "<div class=\"header-inner\">"
-         "<button type=\"button\" class=\"brand\" " (post-action-attr "" token "nav" "catalog") ">"
-         (logo-img "brand-logo" "dao.commerce Baked by Generations")
-         "<div><div class=\"brand-title\">dao.commerce</div>"
-         "<div class=\"brand-sub\">Baked by Generations · Saigon &rarr; Da Lat</div></div>"
-         "</button>"
-         "<nav class=\"nav-links\" aria-label=\"Store navigation\">"
-         "<button type=\"button\" class=\"nav-btn" (when (= page "catalog") " active") "\" "
-         (post-action-attr "" token "nav" "catalog") ">Shop</button>"
-         "<button type=\"button\" class=\"nav-btn" (when (= page "cart") " active") "\" "
-         (post-action-attr "" token "nav" "cart") ">Basket "
-         (when (pos? cart-count) (str "<span class=\"cart-badge\">" cart-count "</span>"))
-         "</button>"
-         (when (= role :customer)
-           (str "<button type=\"button\" class=\"nav-btn" (when (= page "orders") " active") "\" "
-                (post-action-attr "" token "nav" "orders") ">Order History</button>"))
-         (when (= role :admin)
-           (str "<button type=\"button\" class=\"nav-btn" (when (= page "admin-orders") " active") "\" "
-                (post-action-attr "" token "nav" "admin-orders") ">Manage Orders</button>"
-                "<button type=\"button\" class=\"nav-btn" (when (= page "admin-products") " active") "\" "
-                (post-action-attr "" token "nav" "admin-products") ">Manage Catalog</button>"
-                "<button type=\"button\" class=\"nav-btn" (when (= page "admin-add-product") " active") "\" "
-                (post-action-attr "" token "nav" "admin-add-product") ">+ Add Offering</button>"))
-         "</nav>"
-         "<div class=\"wallet-bar\">"
-         (if logged-in?
-           (str "<span class=\"role-badge role-" (name role) "\">" (esc role-label) "</span>"
-                "<span class=\"wallet-pill\" title=\"" (esc (or wallet (:email auth) "")) "\">&#9679; "
-                (esc (user-identity-label wallet auth)) "</span>"
-                "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.DaoCommerceAuth?.logout()\">Logout</button>")
-           "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>")
-         "</div>"
-         "</div></header>")))
+    [[:div {:class "ribbon"}
+      [:strong "dao.commerce Online Bakery"]
+      " · Stone-milled heritage grains, baked fresh for misty "
+      [:strong "Da Lat, VN"]
+      " · Pay with "
+      [:strong "Algorand Pera Wallet"]]
+     [:header {:class "site-header"}
+      [:div {:class "header-inner"}
+       [:button (merge {:type "button" :class "brand"}
+                       (post-action-attrs "" token "nav" "catalog"))
+        (logo-img "brand-logo" "dao.commerce Baked by Generations")
+        [:div
+         [:div {:class "brand-title"} "dao.commerce"]
+         [:div {:class "brand-sub"} "Baked by Generations · Da Lat, VN"]]]
+       (into [:nav {:class "nav-links" :aria-label "Store navigation"}
+              [:button (merge {:type "button"
+                               :class (str "nav-btn" (when (= page "catalog") " active"))}
+                              (post-action-attrs "" token "nav" "catalog"))
+               "Shop"]
+              (into [:button (merge {:type "button"
+                                     :class (str "nav-btn" (when (= page "cart") " active"))}
+                                    (post-action-attrs "" token "nav" "cart"))
+                     "Basket "]
+                    (when (pos? cart-count)
+                      [[:span {:class "cart-badge"} cart-count]]))]
+             (cond
+               (= role :customer)
+               [[:button (merge {:type "button"
+                                 :class (str "nav-btn" (when (= page "orders") " active"))}
+                                (post-action-attrs "" token "nav" "orders"))
+                 "Order History"]]
 
-(defn- render-role-banner
-  [st token role {:keys [wallet auth]}]
+               (= role :admin)
+               [[:button (merge {:type "button"
+                                 :class (str "nav-btn" (when (= page "admin-orders") " active"))}
+                                (post-action-attrs "" token "nav" "admin-orders"))
+                 "Manage Orders"]
+                [:button (merge {:type "button"
+                                 :class (str "nav-btn" (when (= page "admin-products") " active"))}
+                                (post-action-attrs "" token "nav" "admin-products"))
+                 "Manage Catalog"]
+                [:button (merge {:type "button"
+                                 :class (str "nav-btn" (when (= page "admin-add-product") " active"))}
+                                (post-action-attrs "" token "nav" "admin-add-product"))
+                 "+ Add Offering"]]
+
+               :else []))
+       (into [:div {:class "wallet-bar"}]
+             (if logged-in?
+               [[:span {:class (str "role-badge role-" (name role))} (esc role-label)]
+                [:span {:class "wallet-pill" :title (esc (or wallet (:email auth) ""))}
+                 (str "&#9679; " (esc (user-identity-label wallet auth)))]
+                [:button {:type "button"
+                          :class "btn btn-outline btn-sm"
+                          :onclick "window.DaoCommerceAuth?.logout()"}
+                 "Logout"]]
+               [[:button {:type "button"
+                          :class "btn btn-pine"
+                          :onclick "window.DaoCommerceAuth?.openModal()"}
+                 "Login"]]))]]]))
+
+(defn- role-banner-hiccup
+  [snap token role {:keys [wallet auth]}]
   (case role
     :admin
-    (let [orders (store/list-orders st)
-          prods (store/list-products st)
+    (let [orders (:orders snap)
+          prods (:products snap)
           pending-count (count (remove #(#{"delivered" "cancelled"} (:status %)) orders))]
-      (str "<div class=\"role-banner role-banner-admin\">"
-           "<div><strong>Admin Mode</strong> · Signed in as " (esc (user-identity-label wallet auth))
-           " · " (count orders) " orders (" pending-count " open) · " (count prods) " catalog offerings</div>"
-           "<div style=\"display:flex;gap:0.45rem;flex-wrap:wrap;\">"
-           "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-           (post-action-attr "" token "nav" "admin-orders") ">Manage Orders</button>"
-           "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-           (post-action-attr "" token "nav" "admin-products") ">Manage Catalog</button>"
-           "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
-           (post-action-attr "" token "nav" "admin-add-product") ">+ Add Offering</button>"
-           "</div></div>"))
+      [:div {:class "role-banner role-banner-admin"}
+       [:div
+        [:strong "Admin Mode"]
+        (str " · Signed in as " (esc (user-identity-label wallet auth))
+             " · " (count orders) " orders (" pending-count " open) · "
+             (count prods) " catalog offerings")]
+       [:div {:style {:display "flex" :gap "0.45rem" :flex-wrap "wrap"}}
+        [:button (merge {:type "button" :class "btn btn-outline btn-sm"}
+                        (post-action-attrs "" token "nav" "admin-orders"))
+         "Manage Orders"]
+        [:button (merge {:type "button" :class "btn btn-outline btn-sm"}
+                        (post-action-attrs "" token "nav" "admin-products"))
+         "Manage Catalog"]
+        [:button (merge {:type "button" :class "btn btn-primary btn-sm"}
+                        (post-action-attrs "" token "nav" "admin-add-product"))
+         "+ Add Offering"]]])
+
     :customer
-    (str "<div class=\"role-banner role-banner-customer\">"
-         "<div><strong>Welcome back, " (esc (or (not-empty (str/trim (str (:name auth))))
-                                                 (not-empty (str/trim (str (:email auth))))
-                                                 (store/short-wallet wallet)
-                                                 "Customer"))
-         "</strong> · Your customer account is active (auto-logout after 15 min idle).</div>"
-         "<div style=\"display:flex;gap:0.45rem;flex-wrap:wrap;\">"
-         "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-         (post-action-attr "" token "nav" "orders") ">View Order History</button>"
-         "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
-         (post-action-attr "" token "nav" "cart") ">Open Basket</button>"
-         "</div></div>")
-    ""))
+    [:div {:class "role-banner role-banner-customer"}
+     [:div
+      [:strong (str "Welcome back, "
+                    (esc (or (not-empty (str/trim (str (:name auth))))
+                             (not-empty (str/trim (str (:email auth))))
+                             (streams/short-wallet wallet)
+                             "Customer")))]]]
 
-(defn- render-catalog-page
-  [st token {:keys [category search]}]
-  (let [cats (store/list-categories st)]
-    (str "<section class=\"hero\">"
-         "<div>"
-         "<span class=\"hero-eyebrow\">Online-Only Artisan Bakery &amp; Highland Pantry</span>"
-         "<h1>Wholesome grains, slow-fermented in Saigon for misty Da Lat mornings.</h1>"
-         "<p>Every loaf, heritage flour, and baking workshop is crafted in small batches and delivered straight to Da Lat. Sign in with Google, Facebook, or Pera Wallet for personalized ordering and instant Algorand checkout.</p>"
-         "<div class=\"hero-meta\">"
-         "<span>&#127806; Stone-Milled Heritage Grains</span>"
-         "<span>&#127794; Cold-Chain Saigon &rarr; Da Lat</span>"
-         "<span>&#9889; Google, Facebook &amp; Pera Wallet</span>"
-         "</div>"
-         "</div>"
-         "<div class=\"hero-logo-card\">"
-         (logo-img "" "dao.commerce — Baked by Generations")
-         "</div>"
-         "</section>"
-         "<div class=\"catalog-toolbar\">"
-         "<div class=\"category-pills\">"
-         "<button type=\"button\" class=\"pill" (when (str/blank? (str category)) " active") "\" "
-         (post-action-attr "" token "category" "") ">All Offerings</button>"
-         (apply str
-                (for [c cats]
-                  (str "<button type=\"button\" class=\"pill" (when (= c category) " active") "\" "
-                       (post-action-attr "" token "category" c) ">" (esc c) "</button>")))
-         "</div>"
-         "<div class=\"search-box\">"
-         "<input class=\"input\" type=\"search\" placeholder=\"Search breads, grains, services...\" "
-         "data-bind:q value=\"" (esc (or search "")) "\" "
-         "data-on:keydown=\"evt.key==='Enter' && ($act='search', @post('/k/" token "'))\">"
-         "<button type=\"button\" class=\"btn btn-pine btn-sm\" "
-         "data-on:click=\"$act='search'; @post('/k/" token "')\">Search</button>"
-         "</div>"
-         "</div>"
-         (catalog-view/render-catalog-grid (:catalog-view st) token category search))))
+    nil))
 
-(defn- render-item-page
-  [st token {:keys [selected]}]
-  (if-let [p (store/get-product st selected)]
-    (str "<div class=\"panel\">"
-         "<button type=\"button\" class=\"btn btn-outline btn-sm\" style=\"margin-bottom:1rem;\" "
-         (post-action-attr "" token "nav" "catalog") ">&larr; Back to Shop</button>"
-         "<div class=\"checkout-grid\">"
-         "<div class=\"product-media\" style=\"border-radius:16px;\">"
-         "<img src=\"" (esc (:image p)) "\" alt=\"" (esc (:name p))
-         "\" onerror=\"this.onerror=null;this.src='/images/" (esc (:slug p)) ".svg';\">"
-         "<span class=\"kind-badge\">" (esc (:kind p)) "</span>"
-         "</div>"
-         "<div>"
-         "<div class=\"product-category\">" (esc (:category p)) " &middot; " (esc (:unit p)) "</div>"
-         "<h2 style=\"margin-top:0.3rem;\">" (esc (:name p)) "</h2>"
-         "<p>" (esc (:description p)) "</p>"
-         (when-not (str/blank? (:ingredients p))
-           (str "<p><strong>Grains / Included:</strong> " (esc (:ingredients p)) "</p>"))
-         "<p><strong>Fulfillment:</strong> " (esc (:fulfillment p)) "</p>"
-         "<div style=\"margin:1.25rem 0;\">"
-         "<div class=\"price-algo\" style=\"font-size:1.5rem;\">" (esc (store/format-algo (:price-microalgo p))) "</div>"
-         (when (pos? (long (or (:price-vnd p) 0)))
-           (str "<div class=\"price-vnd\">Approx. " (esc (store/format-price-vnd (:price-vnd p))) "</div>"))
-         "</div>"
-         "<div style=\"display:flex;gap:0.75rem;flex-wrap:wrap;\">"
-         "<button type=\"button\" class=\"btn btn-primary\" "
-         (post-action-attr "" token "add" (:slug p)) ">Add to Basket</button>"
-         "<button type=\"button\" class=\"btn btn-pine\" "
-         (post-action-attr "" token "nav" "cart") ">Go to Checkout</button>"
-         "</div>"
-         "</div></div></div>")
-    (str "<div class=\"panel\"><p>Item not found.</p>"
-         "<button type=\"button\" class=\"btn btn-primary\" "
-         (post-action-attr "" token "nav" "catalog") ">Return to Shop</button></div>")))
+(defn- catalog-page-hiccup
+  [mat snap token {:keys [category search]}]
+  (let [cats (:categories snap)
+        tok (esc token)]
+    [[:section {:class "hero"}
+      [:div
+       [:span {:class "hero-eyebrow"} "Online-Only Artisan Bakery &amp; Highland Pantry"]
+       [:h1 "Wholesome grains, slow-fermented for misty Da Lat mornings."]
+       [:p "Every loaf, heritage flour, and baking workshop is crafted in small batches and delivered straight to Da Lat. Sign in with Google, Facebook, or Pera Wallet for personalized ordering and instant Algorand checkout."]
+       [:div {:class "hero-meta"}
+        [:span "&#127806; Stone-Milled Heritage Grains"]
+        [:span "&#127794; Fresh Da Lat Cold-Chain Delivery"]
+        [:span "&#9889; Google, Facebook &amp; Pera Wallet"]]]
+      [:div {:class "hero-logo-card"}
+       (logo-img "" "dao.commerce — Baked by Generations")]]
+     [:div {:class "catalog-toolbar"}
+      (into [:div {:class "category-pills"}
+             [:button (merge {:type "button"
+                              :class (str "pill" (when (str/blank? (str category)) " active"))}
+                             (post-action-attrs "" token "category" ""))
+              "All Offerings"]]
+            (for [c cats]
+              [:button (merge {:type "button"
+                               :class (str "pill" (when (= c category) " active"))}
+                              (post-action-attrs "" token "category" c))
+               (esc c)]))
+      [:div {:class "search-box"}
+       [:input {:class "input"
+                :type "search"
+                :placeholder "Search breads, grains, services..."
+                "data-bind:q" ""
+                :value (esc (or search ""))
+                "data-on:keydown" (str "evt.key==='Enter' && ($act='search', @post('/k/" tok "'))")}]
+       [:button {:type "button"
+                 :class "btn btn-pine btn-sm"
+                 "data-on:click" (str "$act='search'; @post('/k/" tok "')")}
+        "Search"]]]
+     (catalog-view/catalog-grid-hiccup mat token category search)]))
 
-(defn- render-cart-page
-  [st token {:keys [wallet auth]} summary]
+(defn- item-page-hiccup
+  [snap token {:keys [selected item-from]}]
+  (let [back-page (if (= item-from "cart") "cart" "catalog")
+        back-label (if (= back-page "cart") "&larr; Back to Basket" "&larr; Back to Shop")]
+    (if-let [p (get-in snap [:by-slug selected])]
+      (let [vnd (long (or (:price-vnd p) 0))]
+        [:div {:class "panel"}
+         [:button (merge {:type "button"
+                          :class "btn btn-outline btn-sm"
+                          :style {:margin-bottom "1rem"}}
+                         (post-action-attrs "" token "nav" back-page))
+          back-label]
+         [:div {:class "checkout-grid"}
+          [:div {:class "product-media" :style {:border-radius "16px"}}
+           [:img {:src (esc (:image p))
+                  :alt (esc (:name p))
+                  :onerror (str "this.onerror=null;this.src='/images/" (esc (:slug p)) ".svg';")}]
+           [:span {:class "kind-badge"} (esc (:kind p))]]
+          (into [:div
+                 [:div {:class "product-category"} (str (esc (:category p)) " &middot; " (esc (:unit p)))]
+                 [:h2 {:style {:margin-top "0.3rem"}} (esc (:name p))]
+                 [:p (esc (:description p))]]
+                (remove nil?
+                        [(when-not (str/blank? (:ingredients p))
+                           [:p [:strong "Grains / Included:"] " " (esc (:ingredients p))])
+                         [:p [:strong "Fulfillment:"] " " (esc (:fulfillment p))]
+                         (into [:div {:style {:margin "1.25rem 0"}}
+                                [:div {:class "price-algo" :style {:font-size "1.5rem"}}
+                                 (esc (streams/format-algo (:price-microalgo p)))]]
+                               (when (pos? vnd)
+                                 [[:div {:class "price-vnd"}
+                                   (str "Approx. " (esc (streams/format-price-vnd vnd)))]]))
+                         [:div {:style {:display "flex" :gap "0.75rem" :flex-wrap "wrap"}}
+                          [:button (merge {:type "button" :class "btn btn-primary"}
+                                          (post-action-attrs "" token "add" (:slug p)))
+                           "Add to Basket"]]]))]])
+      [:div {:class "panel"}
+       [:p "Item not found."]
+       [:button (merge {:type "button" :class "btn btn-primary"}
+                       (post-action-attrs "" token "nav" back-page))
+        back-label]])))
+
+(defn- cart-page-hiccup
+  [config token {:keys [wallet auth]} summary]
   (let [{:keys [lines total-algo total-vnd]} summary
-        logged-in? (not= :guest (store/user-role st wallet auth))]
-    (str "<div class=\"panel\" style=\"max-width:760px;margin:0 auto;\">"
-         "<h2>Your Basket</h2>"
-         (if (empty? lines)
-           (str "<p>Your basket is currently empty. Explore our Saigon-baked sourdoughs, heritage grains, and Da Lat subscriptions.</p>"
-                "<button type=\"button\" class=\"btn btn-primary\" "
-                (post-action-attr "" token "nav" "catalog") ">Browse Offerings</button>")
-           (str (apply str
-                       (for [item lines]
-                         (str "<div class=\"cart-row\">"
-                              "<div><strong>" (esc (:name item)) "</strong>"
-                              "<div class=\"price-vnd\">" (esc (:unit item)) " &middot; "
-                              (esc (store/format-algo (:price-microalgo item))) " each</div></div>"
-                              "<div class=\"qty-controls\">"
-                              "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-                              (post-action-attr "" token "dec" (:slug item)) ">-</button>"
-                              "<span>" (:qty item) "</span>"
-                              "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-                              (post-action-attr "" token "add" (:slug item)) ">+</button>"
-                              "<button type=\"button\" class=\"btn btn-danger btn-sm\" "
-                              (post-action-attr "" token "remove" (:slug item)) ">Remove</button>"
-                              "</div></div>")))
-                "<div style=\"display:flex;justify-content:space-between;align-items:center;padding-top:1rem;\">"
-                "<strong>Total</strong>"
-                "<div style=\"text-align:right;\">"
-                "<div class=\"price-algo\" style=\"font-size:1.3rem;\">" (esc (store/format-algo total-algo)) "</div>"
-                (when (pos? total-vnd)
-                  (str "<div class=\"price-vnd\">~" (esc (store/format-price-vnd total-vnd)) "</div>"))
-                "</div></div>"
-                "<div style=\"margin-top:1.25rem;display:flex;justify-content:flex-end;\">"
-                (if logged-in?
-                  (str "<button type=\"button\" class=\"btn btn-primary\" "
-                       (post-action-attr "" token "buy") ">Buy</button>")
-                  "<button type=\"button\" class=\"btn btn-primary\" onclick=\"window.DaoCommerceAuth?.openModal()\">Buy</button>")
-                "</div>"))
-         "</div>")))
+        logged-in? (not= :guest (user-role-config config wallet auth))]
+    (into [:div {:class "panel" :style {:max-width "760px" :margin "0 auto"}}
+           [:h2 "Your Basket"]]
+          (if (empty? lines)
+            [[:p "Your basket is currently empty. Explore our slow-fermented sourdoughs, heritage grains, and Da Lat subscriptions."]
+             [:button (merge {:type "button" :class "btn btn-primary"}
+                             (post-action-attrs "" token "nav" "catalog"))
+              "Browse Offerings"]]
+            (conj
+              (vec (for [item lines]
+                     [:div {:class "cart-row"}
+                      [:div
+                       [:button (merge {:type "button" :class "cart-item-link"}
+                                       (post-action-attrs "" token "item" (:slug item)))
+                        (esc (:name item))]
+                       [:div {:class "price-vnd"}
+                        (str (esc (:unit item)) " &middot; "
+                             (esc (streams/format-algo (:price-microalgo item))) " each")]]
+                      [:div {:class "qty-controls"}
+                       [:button (merge {:type "button" :class "btn btn-outline btn-sm"}
+                                       (post-action-attrs "" token "dec" (:slug item)))
+                        "-"]
+                       [:span (:qty item)]
+                       [:button (merge {:type "button" :class "btn btn-outline btn-sm"}
+                                       (post-action-attrs "" token "add" (:slug item)))
+                        "+"]
+                       [:button (merge {:type "button" :class "btn btn-danger btn-sm"}
+                                       (post-action-attrs "" token "remove" (:slug item)))
+                        "Remove"]]]))
+              [:div {:style {:display "flex" :justify-content "space-between" :align-items "center" :padding-top "1rem"}}
+               [:strong "Total"]
+               (into [:div {:style {:text-align "right"}}
+                      [:div {:class "price-algo" :style {:font-size "1.3rem"}}
+                       (esc (streams/format-algo total-algo))]]
+                     (when (pos? total-vnd)
+                       [[:div {:class "price-vnd"}
+                         (str "~" (esc (streams/format-price-vnd total-vnd)))]]))]
+              [:div {:style {:margin-top "1.25rem" :display "flex" :justify-content "flex-end"}}
+               (if logged-in?
+                 [:button (merge {:type "button" :class "btn btn-primary"}
+                                 (post-action-attrs "" token "buy"))
+                  "Buy"]
+                 [:button {:type "button"
+                           :class "btn btn-primary"
+                           :onclick "window.DaoCommerceAuth?.openModal()"}
+                  "Buy"])])))))
 
-(defn- render-orders-page
-  [st token {:keys [wallet]}]
-  (str "<div class=\"panel\">"
-       "<h2>Order History</h2>"
-       (if-not (store/valid-algo-address? wallet)
-         (str "<p>Connect your Pera Wallet via Login to view on-chain Algorand orders linked to your wallet.</p>"
-              "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>")
-         (let [orders (store/list-orders-by-wallet st wallet)]
-           (if (empty? orders)
-             (str "<p>No orders yet for <span class=\"mono\">" (esc (store/short-wallet wallet)) "</span>.</p>"
-                  "<button type=\"button\" class=\"btn btn-primary\" "
-                  (post-action-attr "" token "nav" "catalog") ">Start Shopping</button>")
-             (str "<p style=\"color:var(--ink-soft);font-size:0.88rem;\">Signed in as <span class=\"mono\">"
-                  (esc wallet) "</span></p>"
-                  "<div class=\"table-wrap\"><table>"
-                  "<thead><tr><th>Order</th><th>Items</th><th>Delivery</th><th>Total</th><th>Algorand TX</th><th>Status</th></tr></thead>"
-                  "<tbody>"
-                  (apply str
+(defn- orders-page-hiccup
+  [config snap token {:keys [wallet auth]}]
+  (let [logged-in? (not= :guest (user-role-config config wallet auth))
+        identity-label (user-identity-label wallet auth)]
+    (into [:div {:class "panel"}
+           [:h2 "Order History"]]
+          (if-not logged-in?
+            [[:p "Sign in to view your order history."]
+             [:button {:type "button"
+                       :class "btn btn-pine"
+                       :onclick "window.DaoCommerceAuth?.openModal()"}
+              "Login"]]
+            (let [orders (orders-for-user snap wallet auth)]
+              (if (empty? orders)
+                [[:p "No orders yet for " [:strong (esc identity-label)] "."]
+                 [:button (merge {:type "button" :class "btn btn-primary"}
+                                 (post-action-attrs "" token "nav" "catalog"))
+                  "Start Shopping"]]
+                [[:p {:style {:color "var(--ink-soft)" :font-size "0.88rem"}}
+                  "Signed in as " [:strong (esc identity-label)]]
+                 [:div {:class "table-wrap"}
+                  [:table
+                   [:thead
+                    [:tr
+                     [:th "Order"] [:th "Items"] [:th "Delivery"]
+                     [:th "Total"] [:th "Reference"] [:th "Status"]]]
+                   (into [:tbody]
                          (for [o orders]
-                           (str "<tr>"
-                                "<td><strong>" (esc (:id o)) "</strong></td>"
-                                "<td>" (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o)))) "</td>"
-                                "<td>" (esc (:delivery-area o)) "<br><span class=\"price-vnd\">"
-                                (esc (:delivery-address o)) "</span></td>"
-                                "<td><strong>" (esc (store/format-algo (:total-microalgo o))) "</strong></td>"
-                                "<td class=\"mono\">" (esc (store/short-wallet (:tx-id o))) "</td>"
-                                "<td><span class=\"status-chip " (esc (:status o)) "\">" (esc (:status o)) "</span></td>"
-                                "</tr>")))
-                  "</tbody></table></div>"))))
-       "</div>"))
+                           [:tr
+                            [:td [:strong (esc (:id o))]]
+                            [:td (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o))))]
+                            (into [:td (esc (:delivery-area o))]
+                                  (when-not (str/blank? (:delivery-address o))
+                                    [[:br] [:span {:class "price-vnd"} (esc (:delivery-address o))]]))
+                            [:td [:strong (esc (streams/format-algo (:total-microalgo o)))]]
+                            [:td {:class "mono"} (esc (streams/short-wallet (:tx-id o)))]
+                            [:td [:span {:class (str "status-chip " (esc (:status o)))} (esc (:status o))]]]))]]]))))))
 
 ;; ---------------------------------------------------------------------------
-;; Shared Admin Views (used both reactively on `/` for admins & on `/admin`)
+;; Shared Admin Views (from stream-folded snapshot only)
 ;; ---------------------------------------------------------------------------
 
-(defn- render-admin-orders-panel
-  [st base-path token status-filter update-act]
-  (let [all-orders (store/list-orders st)
+(defn- admin-orders-panel-hiccup
+  [snap base-path token status-filter update-act]
+  (let [all-orders (:orders snap)
         orders (if (str/blank? (str status-filter))
                  all-orders
                  (vec (filter #(= status-filter (:status %)) all-orders)))]
-    (str "<div class=\"panel\">"
-         "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;\">"
-         "<h2 style=\"margin:0;\">Customer Orders</h2>"
-         (when (= base-path "/admin")
-           (str "<div class=\"category-pills\">"
-                "<button type=\"button\" class=\"pill" (when (str/blank? (str status-filter)) " active") "\" "
-                (post-action-attr "/admin" token "filter-status" "") ">All (" (count all-orders) ")</button>"
-                (apply str
-                       (for [s store/valid-order-statuses]
-                         (str "<button type=\"button\" class=\"pill" (when (= s status-filter) " active") "\" "
-                              (post-action-attr "/admin" token "filter-status" s) ">" (esc s) "</button>")))
-                "</div>"))
-         "</div>"
-         (if (empty? orders)
-           "<p>No orders yet.</p>"
-           (str "<div class=\"table-wrap\"><table>"
-                "<thead><tr><th>Order</th><th>Customer Wallet</th><th>Recipient &amp; Da Lat Delivery</th><th>Items</th><th>Total</th><th>Status &amp; Actions</th></tr></thead>"
-                "<tbody>"
-                (apply str
-                       (for [o orders]
-                         (str "<tr>"
-                              "<td><strong>" (esc (:id o)) "</strong><br><span class=\"mono price-vnd\">TX: "
-                              (esc (store/short-wallet (:tx-id o))) "</span></td>"
-                              "<td class=\"mono\">" (esc (store/short-wallet (:wallet o))) "</td>"
-                              "<td><strong>" (esc (:recipient o)) "</strong> (" (esc (:phone o)) ")<br>"
-                              (esc (:delivery-area o)) "<br><span class=\"price-vnd\">"
-                              (esc (:delivery-address o)) "</span>"
-                              (when-not (str/blank? (:notes o))
-                                (str "<br><em>Note: " (esc (:notes o)) "</em>"))
-                              "</td>"
-                              "<td>" (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o)))) "</td>"
-                              "<td><strong>" (esc (store/format-algo (:total-microalgo o))) "</strong></td>"
-                              "<td><span class=\"status-chip " (esc (:status o)) "\">" (esc (:status o)) "</span>"
-                              "<div style=\"display:flex;gap:0.3rem;flex-wrap:wrap;margin-top:0.5rem;\">"
-                              (apply str
-                                     (for [nxt ["baking" "in-transit" "delivered"]]
-                                       (when (not= nxt (:status o))
-                                         (str "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-                                              "data-on:click=\"$act='" (esc update-act) "'; $arg='" (esc (:id o))
-                                              "'; $status='" nxt "'; @post('" base-path "/k/" token "')\">"
-                                              (esc nxt) "</button>"))))
-                              "</div></td>"
-                              "</tr>")))
-                "</tbody></table></div>"))
-         "</div>")))
+    (into [:div {:class "panel"}
+           (into [:div {:style {:display "flex" :justify-content "space-between" :align-items "center"
+                                :flex-wrap "wrap" :gap "0.75rem" :margin-bottom "1rem"}}
+                  [:h2 {:style {:margin "0"}} "Customer Orders"]]
+                 (when (= base-path "/admin")
+                   [(into [:div {:class "category-pills"}
+                           [:button (merge {:type "button"
+                                            :class (str "pill" (when (str/blank? (str status-filter)) " active"))}
+                                           (post-action-attrs "/admin" token "filter-status" ""))
+                            (str "All (" (count all-orders) ")")]]
+                          (for [s streams/valid-order-statuses]
+                            [:button (merge {:type "button"
+                                             :class (str "pill" (when (= s status-filter) " active"))}
+                                            (post-action-attrs "/admin" token "filter-status" s))
+                             (esc s)]))]))]
+          (if (empty? orders)
+            [[:p "No orders yet."]]
+            [[:div {:class "table-wrap"}
+              [:table
+               [:thead
+                [:tr
+                 [:th "Order"] [:th "Customer Wallet"] [:th "Recipient &amp; Da Lat Delivery"]
+                 [:th "Items"] [:th "Total"] [:th "Status &amp; Actions"]]]
+               (into [:tbody]
+                     (for [o orders]
+                       [:tr
+                        [:td [:strong (esc (:id o))] [:br]
+                         [:span {:class "mono price-vnd"} (str "TX: " (esc (streams/short-wallet (:tx-id o))))]]
+                        [:td {:class "mono"} (esc (streams/short-wallet (:wallet o)))]
+                        (into [:td [:strong (esc (:recipient o))] (str " (" (esc (:phone o)) ")") [:br]
+                               (esc (:delivery-area o))]
+                              (remove nil?
+                                      [(when-not (str/blank? (:delivery-address o))
+                                         [:span [:br] [:span {:class "price-vnd"} (esc (:delivery-address o))]])
+                                       (when-not (str/blank? (:notes o))
+                                         [:span [:br] [:em (str "Note: " (esc (:notes o)))]])]))
+                        [:td (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o))))]
+                        [:td [:strong (esc (streams/format-algo (:total-microalgo o)))]]
+                        [:td
+                         [:span {:class (str "status-chip " (esc (:status o)))} (esc (:status o))]
+                         (into [:div {:style {:display "flex" :gap "0.3rem" :flex-wrap "wrap" :margin-top "0.5rem"}}]
+                               (for [nxt ["baking" "in-transit" "delivered"]
+                                     :when (not= nxt (:status o))]
+                                 [:button {:type "button"
+                                           :class "btn btn-outline btn-sm"
+                                           "data-on:click" (str "$act='" (esc update-act)
+                                                                "'; $arg='" (esc (:id o))
+                                                                "'; $status='" nxt
+                                                                "'; @post('" base-path "/k/" (esc token) "')")}
+                                  (esc nxt)]))]]))]]]))))
 
-(defn- render-admin-products-panel
-  [st base-path token add-tab-act add-tab-arg stock-act toggle-act]
-  (let [prods (store/list-products st)]
-    (str "<div class=\"panel\">"
-         "<div style=\"display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;\">"
-         "<h2 style=\"margin:0;\">Catalog Products &amp; Services (" (count prods) ")</h2>"
-         "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
-         (post-action-attr base-path token add-tab-act add-tab-arg) ">+ Add New Offering</button>"
-         "</div>"
-         "<div class=\"table-wrap\"><table>"
-         "<thead><tr><th>Offering</th><th>Type</th><th>Category</th><th>Price</th><th>Live Stock</th><th>Storefront</th></tr></thead>"
-         "<tbody>"
-         (apply str
-                (for [p prods]
-                  (str "<tr>"
-                       "<td><strong>" (esc (:name p)) "</strong><br><span class=\"price-vnd\">"
-                       (esc (:unit p)) " &middot; /" (esc (:slug p)) "</span></td>"
-                       "<td><span class=\"status-chip\">" (esc (:kind p)) "</span></td>"
-                       "<td>" (esc (:category p)) "</td>"
-                       "<td><strong>" (esc (store/format-algo (:price-microalgo p))) "</strong>"
-                       (when (pos? (long (or (:price-vnd p) 0)))
-                         (str "<br><span class=\"price-vnd\">" (esc (store/format-price-vnd (:price-vnd p))) "</span>"))
-                       "</td>"
-                       "<td><strong>" (long (or (:stock p) 0)) "</strong> left "
-                       "<button type=\"button\" class=\"btn btn-outline btn-sm\" style=\"margin-left:0.35rem;\" "
-                       (post-action-attr base-path token stock-act (:slug p)) ">+5 Batch</button></td>"
-                       "<td>"
-                       "<button type=\"button\" class=\"btn btn-sm " (if (:available? p) "btn-pine" "btn-outline") "\" "
-                       (post-action-attr base-path token toggle-act (:slug p)) ">"
-                       (if (:available? p) "Visible" "Hidden") "</button>"
-                       "</td></tr>")))
-         "</tbody></table></div></div>")))
+(defn- admin-products-panel-hiccup
+  [snap base-path token add-tab-act add-tab-arg stock-act toggle-act]
+  (let [prods (:products snap)]
+    [:div {:class "panel"}
+     [:div {:style {:display "flex" :justify-content "space-between" :align-items "center"
+                    :flex-wrap "wrap" :gap "0.75rem" :margin-bottom "1rem"}}
+      [:h2 {:style {:margin "0"}} (str "Catalog Products &amp; Services (" (count prods) ")")]
+      [:button (merge {:type "button" :class "btn btn-primary btn-sm"}
+                      (post-action-attrs base-path token add-tab-act add-tab-arg))
+       "+ Add New Offering"]]
+     [:div {:class "table-wrap"}
+      [:table
+       [:thead
+        [:tr
+         [:th "Offering"] [:th "Type"] [:th "Category"]
+         [:th "Price"] [:th "Live Stock"] [:th "Storefront"]]]
+       (into [:tbody]
+             (for [p prods]
+               (let [vnd (long (or (:price-vnd p) 0))]
+                 [:tr
+                  [:td [:strong (esc (:name p))] [:br]
+                   [:span {:class "price-vnd"} (str (esc (:unit p)) " &middot; /" (esc (:slug p)))]]
+                  [:td [:span {:class "status-chip"} (esc (:kind p))]]
+                  [:td (esc (:category p))]
+                  (into [:td [:strong (esc (streams/format-algo (:price-microalgo p)))]]
+                        (when (pos? vnd)
+                          [[:br] [:span {:class "price-vnd"} (esc (streams/format-price-vnd vnd))]]))
+                  [:td [:strong (long (or (:stock p) 0))] " left "
+                   [:button (merge {:type "button"
+                                    :class "btn btn-outline btn-sm"
+                                    :style {:margin-left "0.35rem"}}
+                                   (post-action-attrs base-path token stock-act (:slug p)))
+                    "+5 Batch"]]
+                  [:td
+                   [:button (merge {:type "button"
+                                    :class (str "btn btn-sm " (if (:available? p) "btn-pine" "btn-outline"))}
+                                   (post-action-attrs base-path token toggle-act (:slug p)))
+                    (if (:available? p) "Visible" "Hidden")]]])))]]]))
 
-(defn- render-admin-add-product-panel
+(defn- admin-add-product-panel-hiccup
   [base-path token publish-act cancel-act cancel-arg]
-  (str "<div class=\"panel\">"
-       "<h2>Add Product or Service</h2>"
-       "<p style=\"color:var(--ink-soft);margin-top:-0.4rem;margin-bottom:1.25rem;\">New items transact directly into <strong>dao.space</strong> + <strong>dao.jing</strong> and appear immediately on the dao.commerce storefront.</p>"
-       "<div class=\"form-grid\">"
-       "<div class=\"form-field\"><label for=\"p-name\">Name *</label>"
-       "<input id=\"p-name\" class=\"input\" type=\"text\" data-bind:pName placeholder=\"Da Lat Artichoke &amp; Rosemary Focaccia\"></div>"
-       "<div class=\"form-field\"><label for=\"p-kind\">Offering Kind</label>"
-       "<select id=\"p-kind\" class=\"select\" data-bind:pKind>"
-       "<option value=\"bread\">Bread</option>"
-       "<option value=\"pastry\">Pastry</option>"
-       "<option value=\"grain\">Wholesome Grain / Flour</option>"
-       "<option value=\"pantry\">Pantry / Coffee / Honey</option>"
-       "<option value=\"service\">Service / Workshop / Subscription</option>"
-       "<option value=\"merch\">Merchandise / Gift Box</option>"
-       "</select></div>"
-       "<div class=\"form-field\"><label for=\"p-category\">Category</label>"
-       "<input id=\"p-category\" class=\"input\" type=\"text\" data-bind:pCategory placeholder=\"Artisan Breads\"></div>"
-       "<div class=\"form-field\"><label for=\"p-unit\">Unit / Portion</label>"
-       "<input id=\"p-unit\" class=\"input\" type=\"text\" data-bind:pUnit placeholder=\"700g loaf or 1 session\"></div>"
-       "<div class=\"form-field\"><label for=\"p-algo\">Price (ALGO) *</label>"
-       "<input id=\"p-algo\" class=\"input\" type=\"number\" step=\"0.1\" min=\"0.1\" data-bind:pAlgo placeholder=\"12.5\"></div>"
-       "<div class=\"form-field\"><label for=\"p-vnd\">Reference Price (VND)</label>"
-       "<input id=\"p-vnd\" class=\"input\" type=\"number\" step=\"1000\" min=\"0\" data-bind:pVnd placeholder=\"165000\"></div>"
-       "<div class=\"form-field\"><label for=\"p-stock\">Initial Bake Batch Stock</label>"
-       "<input id=\"p-stock\" class=\"input\" type=\"number\" step=\"1\" min=\"0\" data-bind:pStock placeholder=\"10\"></div>"
-       "<div class=\"form-field\"><label for=\"p-fulfillment\">Fulfillment Method</label>"
-       "<input id=\"p-fulfillment\" class=\"input\" type=\"text\" data-bind:pFulfillment placeholder=\"Saigon Bake -> Da Lat Cold-Chain\"></div>"
-       "<div class=\"form-field full\"><label for=\"p-image\">Image Path</label>"
-       "<input id=\"p-image\" class=\"input\" type=\"text\" data-bind:pImage placeholder=\"/images/dao-commerce.jpg\"></div>"
-       "<div class=\"form-field full\"><label for=\"p-ingredients\">Ingredients / Deliverables</label>"
-       "<input id=\"p-ingredients\" class=\"input\" type=\"text\" data-bind:pIngredients placeholder=\"Organic wheat, Da Lat rosemary, olive oil, sea salt\"></div>"
-       "<div class=\"form-field full\"><label for=\"p-desc\">Description</label>"
-       "<textarea id=\"p-desc\" class=\"textarea\" rows=\"3\" data-bind:pDesc placeholder=\"Describe the flavor, grain provenance, or service details...\"></textarea></div>"
-       "</div>"
-       "<div style=\"margin-top:1.25rem;display:flex;gap:0.75rem;\">"
-       "<button type=\"button\" class=\"btn btn-primary\" "
-       "data-on:click=\"$act='" (esc publish-act) "'; @post('" base-path "/k/" token "')\">Publish to Storefront</button>"
-       "<button type=\"button\" class=\"btn btn-outline\" "
-       (post-action-attr base-path token cancel-act cancel-arg) ">Cancel</button>"
-       "</div></div>"))
+  [:div {:class "panel"}
+   [:h2 "Add Product or Service"]
+   [:p {:style {:color "var(--ink-soft)" :margin-top "-0.4rem" :margin-bottom "1.25rem"}}
+    "New items transact directly into " [:strong "dao.space"] " + " [:strong "dao.jing"]
+    " and appear immediately on the dao.commerce storefront."]
+   [:div {:class "form-grid"}
+    [:div {:class "form-field"}
+     [:label {:for "p-name"} "Name *"]
+     [:input {:id "p-name" :class "input" :type "text" "data-bind:pName" "" :placeholder "Da Lat Artichoke &amp; Rosemary Focaccia"}]]
+    [:div {:class "form-field"}
+     [:label {:for "p-kind"} "Offering Kind"]
+     [:select {:id "p-kind" :class "select" "data-bind:pKind" ""}
+      [:option {:value "bread"} "Bread"]
+      [:option {:value "pastry"} "Pastry"]
+      [:option {:value "grain"} "Wholesome Grain / Flour"]
+      [:option {:value "pantry"} "Pantry / Coffee / Honey"]
+      [:option {:value "service"} "Service / Workshop / Subscription"]
+      [:option {:value "merch"} "Merchandise / Gift Box"]]]
+    [:div {:class "form-field"}
+     [:label {:for "p-category"} "Category"]
+     [:input {:id "p-category" :class "input" :type "text" "data-bind:pCategory" "" :placeholder "Artisan Breads"}]]
+    [:div {:class "form-field"}
+     [:label {:for "p-unit"} "Unit / Portion"]
+     [:input {:id "p-unit" :class "input" :type "text" "data-bind:pUnit" "" :placeholder "700g loaf or 1 session"}]]
+    [:div {:class "form-field"}
+     [:label {:for "p-algo"} "Price (ALGO) *"]
+     [:input {:id "p-algo" :class "input" :type "number" :step "0.1" :min "0.1" "data-bind:pAlgo" "" :placeholder "12.5"}]]
+    [:div {:class "form-field"}
+     [:label {:for "p-vnd"} "Reference Price (VND)"]
+     [:input {:id "p-vnd" :class "input" :type "number" :step "1000" :min "0" "data-bind:pVnd" "" :placeholder "165000"}]]
+    [:div {:class "form-field"}
+     [:label {:for "p-stock"} "Initial Bake Batch Stock"]
+     [:input {:id "p-stock" :class "input" :type "number" :step "1" :min "0" "data-bind:pStock" "" :placeholder "10"}]]
+    [:div {:class "form-field"}
+     [:label {:for "p-fulfillment"} "Fulfillment Method"]
+     [:input {:id "p-fulfillment" :class "input" :type "text" "data-bind:pFulfillment" "" :placeholder "Da Lat Bake -> Local Cold-Chain"}]]
+    [:div {:class "form-field full"}
+     [:label {:for "p-image"} "Image Path"]
+     [:input {:id "p-image" :class "input" :type "text" "data-bind:pImage" "" :placeholder "/images/dao-commerce.jpg"}]]
+    [:div {:class "form-field full"}
+     [:label {:for "p-ingredients"} "Ingredients / Deliverables"]
+     [:input {:id "p-ingredients" :class "input" :type "text" "data-bind:pIngredients" "" :placeholder "Organic wheat, Da Lat rosemary, olive oil, sea salt"}]]
+    [:div {:class "form-field full"}
+     [:label {:for "p-desc"} "Description"]
+     [:textarea {:id "p-desc" :class "textarea" :rows "3" "data-bind:pDesc" "" :placeholder "Describe the flavor, grain provenance, or service details..."}]]]
+   [:div {:style {:margin-top "1.25rem" :display "flex" :gap "0.75rem"}}
+    [:button {:type "button"
+              :class "btn btn-primary"
+              "data-on:click" (str "$act='" (esc publish-act) "'; @post('" base-path "/k/" (esc token) "')")}
+     "Publish to Storefront"]
+    [:button (merge {:type "button" :class "btn btn-outline"}
+                    (post-action-attrs base-path token cancel-act cancel-arg))
+     "Cancel"]]])
 
-(defn- shop-body-html
+(defn shop-body-hiccup
+  "Pure Hiccup projection of the storefront from the stream materializer + vm-out model."
   [st token model]
-  (let [summary (cart-summary st (:cart model))
-        role (store/user-role st (:wallet model) (:auth model))
-        page (or (:page model) "catalog")]
-    (str "<div id=\"dao-commerce-app\" data-token=\"" (esc token)
-         "\" data-role=\"" (name role)
-         "\" data-signals=\"{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
-         (shop-header st token model (:count summary))
-         "<main class=\"container\">"
-         (render-role-banner st token role model)
-         "<div id=\"pera-status\" class=\"notice\" style=\"display:none;\"></div>"
-         (when-not (str/blank? (str (:flash-msg model)))
-           (str "<div class=\"notice " (esc (or (:flash-kind model) "")) "\">"
-                (esc (:flash-msg model)) "</div>"))
-         (case page
-           "item" (render-item-page st token model)
-           "cart" (render-cart-page st token model summary)
-           "orders" (if (not= role :guest)
-                      (render-orders-page st token model)
-                      (render-catalog-page st token model))
-           "admin-orders" (if (= role :admin)
-                            (render-admin-orders-panel st "" token "" "admin-update-order-status")
-                            (render-catalog-page st token model))
-           "admin-products" (if (= role :admin)
-                              (render-admin-products-panel st "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")
-                              (render-catalog-page st token model))
-           "admin-add-product" (if (= role :admin)
-                                 (render-admin-add-product-panel "" token "admin-add-product" "nav" "admin-products")
-                                 (render-catalog-page st token model))
-           (render-catalog-page st token model))
-         "</main>"
-         "<footer class=\"site-footer\"><div class=\"footer-inner\">"
-         "<div><strong>dao.commerce — Baked by Generations</strong> &middot; Online Bakery in Saigon delivering to Da Lat, Lam Dong, VN</div>"
-         "<div>Powered by <strong>dao.star</strong> &middot; <strong>dao.space</strong> &middot; <strong>yin.vm</strong></div>"
-         "</div></footer>"
-         "</div>")))
+  (let [mat (:catalog-view st)
+        snap (catalog-view/snapshot mat)
+        config (:config st)
+        summary (cart-summary snap (:cart model))
+        role (user-role-config config (:wallet model) (:auth model))
+        page (or (:page model) "catalog")
+        banner (role-banner-hiccup snap token role model)
+        flash (when-not (str/blank? (str (:flash-msg model)))
+                [:div {:class (str "notice " (esc (or (:flash-kind model) "")))}
+                 (esc (:flash-msg model))])
+        page-content (case page
+                       "item" [(item-page-hiccup snap token model)]
+                       "cart" [(cart-page-hiccup config token model summary)]
+                       "orders" (if (not= role :guest)
+                                  [(orders-page-hiccup config snap token model)]
+                                  (catalog-page-hiccup mat snap token model))
+                       "admin-orders" (if (= role :admin)
+                                        [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")]
+                                        (catalog-page-hiccup mat snap token model))
+                       "admin-products" (if (= role :admin)
+                                          [(admin-products-panel-hiccup snap "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")]
+                                          (catalog-page-hiccup mat snap token model))
+                       "admin-add-product" (if (= role :admin)
+                                             [(admin-add-product-panel-hiccup "" token "admin-add-product" "nav" "admin-products")]
+                                             (catalog-page-hiccup mat snap token model))
+                       (catalog-page-hiccup mat snap token model))]
+    (into [:div {:id "dao-commerce-app"
+                 :data-token (esc token)
+                 :data-role (name role)
+                 :data-signals "{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
+          (concat
+            (shop-header-hiccup config token model (:count summary))
+            [(into [:main {:class "container"}]
+                   (concat
+                     (remove nil? [banner
+                                   [:div {:id "pera-status" :class "notice" :style {:display "none"}}]
+                                   flash])
+                     page-content))
+             [:footer {:class "site-footer"}
+              [:div {:class "footer-inner"}
+               [:div [:strong "dao.commerce — Baked by Generations"] " &middot; Online Bakery delivering to Da Lat, Lam Dong, VN"]
+               [:div "Powered by " [:strong "dao.star"] " &middot; " [:strong "dao.space"] " &middot; " [:strong "yin.vm"]]]]]))))
 
 (defn shop-begin
   [st token]
   (let [{:keys [network merchant-wallet google-client-id facebook-app-id
                 pera-sdk-url algosdk-url]} (:config st)]
     (page-shell
-      {:title "dao.commerce — Baked by Generations | Saigon to Da Lat Online Bakery"
+      {:title "dao.commerce — Baked by Generations | Da Lat Online Bakery"
        :token token
        :base-path ""
        :network network
@@ -556,88 +699,113 @@
        :facebook-app-id facebook-app-id
        :pera-sdk-url (or pera-sdk-url "https://cdn.jsdelivr.net/npm/@perawallet/connect@1.4.2/+esm")
        :algosdk-url (or algosdk-url "https://cdn.jsdelivr.net/npm/algosdk@2.9.0/+esm")
-       :initial-html (shop-body-html st token {:page "catalog" :cart {}})})))
+       :initial-hiccup (shop-body-hiccup st token {:page "catalog" :cart {}})})))
 
 (defn shop-project
   [st token model]
-  (sse-patch (shop-body-html st token model)))
+  (sse-patch (shop-body-hiccup st token model)))
 
 ;; ---------------------------------------------------------------------------
 ;; Merchant Backend Projection (/admin)
 ;; ---------------------------------------------------------------------------
 
-(defn- admin-header
+(defn- admin-header-hiccup
   [token {:keys [tab wallet]}]
-  (str "<div class=\"ribbon\">"
-       "<strong>dao.commerce Merchant Backend</strong> · Orders &amp; Catalog Management · Pera Wallet Authentication"
-       "</div>"
-       "<header class=\"site-header\">"
-       "<div class=\"header-inner\">"
-       "<div class=\"brand\">"
-       (logo-img "brand-logo" "dao.commerce Merchant")
-       "<div><div class=\"brand-title\">dao.commerce Studio</div>"
-       "<div class=\"brand-sub\">Merchant Backend &amp; Catalog</div></div>"
-       "</div>"
-       "<nav class=\"nav-links\">"
-       "<button type=\"button\" class=\"nav-btn" (when (= tab "orders") " active") "\" "
-       (post-action-attr "/admin" token "tab" "orders") ">Orders</button>"
-       "<button type=\"button\" class=\"nav-btn" (when (= tab "products") " active") "\" "
-       (post-action-attr "/admin" token "tab" "products") ">Products &amp; Services</button>"
-       "<button type=\"button\" class=\"nav-btn" (when (= tab "add-product") " active") "\" "
-       (post-action-attr "/admin" token "tab" "add-product") ">+ Add Offering</button>"
-       "<a class=\"nav-btn\" href=\"/\">&larr; Storefront</a>"
-       "</nav>"
-       "<div class=\"wallet-bar\">"
-       (if (store/valid-algo-address? wallet)
-         (str "<span class=\"wallet-pill\" title=\"" (esc wallet) "\">&#9679; "
-              (esc (store/short-wallet wallet)) "</span>"
-              "<button type=\"button\" class=\"btn btn-outline btn-sm\" onclick=\"window.DaoCommerceAuth?.logout()\">Logout</button>")
-         "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>")
-       "</div>"
-       "</div></header>"))
+  [[:div {:class "ribbon"}
+    [:strong "dao.commerce Merchant Backend"]
+    " · Orders &amp; Catalog Management · Pera Wallet Authentication"]
+   [:header {:class "site-header"}
+    [:div {:class "header-inner"}
+     [:div {:class "brand"}
+      (logo-img "brand-logo" "dao.commerce Merchant")
+      [:div
+       [:div {:class "brand-title"} "dao.commerce Studio"]
+       [:div {:class "brand-sub"} "Merchant Backend &amp; Catalog"]]]
+     [:nav {:class "nav-links"}
+      [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "orders") " active"))}
+                      (post-action-attrs "/admin" token "tab" "orders"))
+       "Orders"]
+      [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "products") " active"))}
+                      (post-action-attrs "/admin" token "tab" "products"))
+       "Products &amp; Services"]
+      [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "add-product") " active"))}
+                      (post-action-attrs "/admin" token "tab" "add-product"))
+       "+ Add Offering"]
+      [:a {:class "nav-btn" :href "/"} "&larr; Storefront"]]
+     (into [:div {:class "wallet-bar"}]
+           (if (streams/valid-algo-address? wallet)
+             [[:span {:class "wallet-pill" :title (esc wallet)}
+               (str "&#9679; " (esc (streams/short-wallet wallet)))]
+              [:button {:type "button"
+                        :class "btn btn-outline btn-sm"
+                        :onclick "window.DaoCommerceAuth?.logout()"}
+               "Logout"]]
+             [[:button {:type "button"
+                        :class "btn btn-pine"
+                        :onclick "window.DaoCommerceAuth?.openModal()"}
+               "Login"]]))]]])
 
-(defn- admin-body-html
+(defn admin-body-hiccup
+  "Pure Hiccup projection of the merchant backend from the stream materializer + vm-out model."
   [st token model]
-  (let [wallet (:wallet model)
-        authed? (store/admin-authorized? st wallet)
+  (let [snap (catalog-view/snapshot (:catalog-view st))
+        config (:config st)
+        wallet (:wallet model)
+        authed? (admin-authorized-config? config wallet)
         tab (or (:tab model) "orders")
-        orders (store/list-orders st)
-        prods (store/list-products st)
+        orders (:orders snap)
+        prods (:products snap)
         total-rev (reduce + 0 (map :total-microalgo orders))
         pending-count (count (remove #(#{"delivered" "cancelled"} (:status %)) orders))
-        manifest (some-> (store/manifest-address st) name)]
-    (str "<div id=\"dao-commerce-admin\" data-token=\"" (esc token)
-         "\" data-signals=\"{act:'',arg:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Saigon Bake -> Da Lat Cold-Chain'}\">"
-         (admin-header token model)
-         "<main class=\"container\">"
-         "<div id=\"pera-status\" class=\"notice\" style=\"display:none;\"></div>"
-         (when-not (str/blank? (str (:flash-msg model)))
-           (str "<div class=\"notice " (esc (or (:flash-kind model) "")) "\">"
-                (esc (:flash-msg model)) "</div>"))
-         (if-not authed?
-           (str "<div class=\"panel\" style=\"max-width:560px;margin:2rem auto;text-align:center;\">"
-                "<h2>Merchant Sign-In</h2>"
-                (if (store/valid-algo-address? wallet)
-                  (str "<p class=\"notice error\">Wallet <span class=\"mono\">" (esc (store/short-wallet wallet))
-                       "</span> is not in DAO_COMMERCE_ADMIN_WALLETS.</p>")
-                  "<p>Sign in with your authorized <strong>Algorand Pera Wallet</strong> to view customer orders and publish products or services to the dao.commerce storefront.</p>")
-                "<button type=\"button\" class=\"btn btn-pine\" onclick=\"window.DaoCommerceAuth?.openModal()\">Login</button>"
-                "</div>")
-           (str (when (empty? (get-in st [:config :admin-wallets]))
-                  "<div class=\"notice\">Dev mode: <code>DAO_COMMERCE_ADMIN_WALLETS</code> is unset, so any connected Pera Wallet can preview the merchant backend.</div>")
-                "<div class=\"stats-row\">"
-                "<div class=\"stat-card\"><div class=\"stat-label\">Total Orders</div><div class=\"stat-value\">" (count orders) "</div></div>"
-                "<div class=\"stat-card\"><div class=\"stat-label\">Open Fulfillment</div><div class=\"stat-value\">" pending-count "</div></div>"
-                "<div class=\"stat-card\"><div class=\"stat-label\">Catalog Offerings</div><div class=\"stat-value\">" (count prods) "</div></div>"
-                "<div class=\"stat-card\"><div class=\"stat-label\">Algorand Volume</div><div class=\"stat-value\">" (esc (store/format-algo total-rev)) "</div></div>"
-                (when manifest
-                  (str "<div class=\"stat-card\"><div class=\"stat-label\">dao.jing Manifest</div><div class=\"mono\" style=\"margin-top:0.5rem;word-break:break-all;\">" (esc (subs manifest 0 (min 20 (count manifest)))) "...</div></div>"))
-                "</div>"
-                (case tab
-                  "products" (render-admin-products-panel st "/admin" token "tab" "add-product" "add-stock" "toggle-product")
-                  "add-product" (render-admin-add-product-panel "/admin" token "add-product" "tab" "products")
-                  (render-admin-orders-panel st "/admin" token (:status-filter model) "update-order-status"))))
-         "</main></div>")))
+        flash (when-not (str/blank? (str (:flash-msg model)))
+                [:div {:class (str "notice " (esc (or (:flash-kind model) "")))}
+                 (esc (:flash-msg model))])
+        main-children
+        (if-not authed?
+          [[:div {:class "panel" :style {:max-width "560px" :margin "2rem auto" :text-align "center"}}
+            [:h2 "Merchant Sign-In"]
+            (if (streams/valid-algo-address? wallet)
+              [:p {:class "notice error"}
+               "Wallet " [:span {:class "mono"} (esc (streams/short-wallet wallet))]
+               " is not in DAO_COMMERCE_ADMIN_WALLETS."]
+              [:p "Sign in with your authorized " [:strong "Algorand Pera Wallet"]
+               " to view customer orders and publish products or services to the dao.commerce storefront."])
+            [:button {:type "button"
+                      :class "btn btn-pine"
+                      :onclick "window.DaoCommerceAuth?.openModal()"}
+             "Login"]]]
+          (remove nil?
+                  [(when (empty? (:admin-wallets config))
+                     [:div {:class "notice"}
+                      "Dev mode: " [:code "DAO_COMMERCE_ADMIN_WALLETS"]
+                      " is unset, so any connected Pera Wallet can preview the merchant backend."])
+                   [:div {:class "stats-row"}
+                    [:div {:class "stat-card"}
+                     [:div {:class "stat-label"} "Total Orders"]
+                     [:div {:class "stat-value"} (count orders)]]
+                    [:div {:class "stat-card"}
+                     [:div {:class "stat-label"} "Open Fulfillment"]
+                     [:div {:class "stat-value"} pending-count]]
+                    [:div {:class "stat-card"}
+                     [:div {:class "stat-label"} "Catalog Offerings"]
+                     [:div {:class "stat-value"} (count prods)]]
+                    [:div {:class "stat-card"}
+                     [:div {:class "stat-label"} "Algorand Volume"]
+                     [:div {:class "stat-value"} (esc (streams/format-algo total-rev))]]]
+                   (case tab
+                     "products" (admin-products-panel-hiccup snap "/admin" token "tab" "add-product" "add-stock" "toggle-product")
+                     "add-product" (admin-add-product-panel-hiccup "/admin" token "add-product" "tab" "products")
+                     (admin-orders-panel-hiccup snap "/admin" token (:status-filter model) "update-order-status"))]))]
+    (into [:div {:id "dao-commerce-admin"
+                 :data-token (esc token)
+                 :data-signals "{act:'',arg:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
+          (concat
+            (admin-header-hiccup token model)
+            [(into [:main {:class "container"}]
+                   (concat
+                     (remove nil? [[:div {:id "pera-status" :class "notice" :style {:display "none"}}]
+                                   flash])
+                     main-children))]))))
 
 (defn admin-begin
   [st token]
@@ -653,8 +821,8 @@
        :facebook-app-id facebook-app-id
        :pera-sdk-url (or pera-sdk-url "https://cdn.jsdelivr.net/npm/@perawallet/connect@1.4.2/+esm")
        :algosdk-url (or algosdk-url "https://cdn.jsdelivr.net/npm/algosdk@2.9.0/+esm")
-       :initial-html (admin-body-html st token {:tab "orders"})})))
+       :initial-hiccup (admin-body-hiccup st token {:tab "orders"})})))
 
 (defn admin-project
   [st token model]
-  (sse-patch (admin-body-html st token model)))
+  (sse-patch (admin-body-hiccup st token model)))

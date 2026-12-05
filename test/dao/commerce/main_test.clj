@@ -195,6 +195,8 @@
                   (is (not (str/includes? cust-frame ">Login<")))
                   (is (str/includes? cust-frame "Google · Minh Tran"))
                   (is (str/includes? cust-frame "Order History"))
+                  (is (not (str/includes? cust-frame "View Order History")))
+                  (is (not (str/includes? cust-frame "Open Basket")))
                   (is (not (str/includes? cust-frame "Manage Catalog")))
 
                   ;; Add loaf to basket before logout
@@ -397,7 +399,7 @@
                                            :pDesc "Olive oil focaccia topped with roasted Da Lat artichoke hearts."
                                            :pIngredients "Organic wheat, artichoke, rosemary, sea salt"
                                            :pImage "/images/dao-commerce.jpg"
-                                           :pFulfillment "Saigon Bake -> Da Lat Cold-Chain"})})
+                                           :pFulfillment "Da Lat Bake -> Local Cold-Chain"})})
               (step! 50)
               (step! 60)
               (is (= 7 (store/stock-for (:store site) "da-lat-artichoke-focaccia")))
@@ -436,27 +438,189 @@
               (step! 50)
               (let [guest-cart (peek @sub-resp)
                     tok2 (extract-token guest-cart)]
+                (is (str/includes? guest-cart "class=\"cart-item-link\""))
+                (is (str/includes? guest-cart "$act='item'; $arg='highland-country-sourdough'"))
                 (is (str/includes? guest-cart "onclick=\"window.DaoCommerceAuth?.openModal()\">Buy</button>"))
                 (is (not (str/includes? guest-cart "Pera Wallet Connect</button>")))
-                ;; Log in via Google, then click Buy
+                ;; Navigating from Basket to item shows symmetrical "Back to Basket" (no "Go to Checkout")
                 (boundary-request! shop-boundary {:method :post :path (str "/k/" tok2)
-                                                  :body (json/write-str {:act "social-login"
-                                                                         :provider "google"
-                                                                         :accessToken "valid-google-token"})})
-                (step! 60)
-                (step! 70)
-                (let [authed-cart (peek @sub-resp)
-                      tok3 (extract-token authed-cart)]
-                  (is (str/includes? authed-cart "$act='buy'"))
-                  (is (str/includes? authed-cart ">Buy</button>"))
-                  (boundary-request! shop-boundary {:method :post :path (str "/k/" tok3)
-                                                    :body (json/write-str {:act "buy"})})
-                  (step! 80)
-                  (let [paid-cart (peek @sub-resp)]
-                    (is (str/includes? paid-cart "Payment successful"))
-                    (is (not (str/includes? paid-cart "cart-badge")))))))))
+                                                  :body (json/write-str {:act "item"
+                                                                         :arg "highland-country-sourdough"})})
+                (step! 52)
+                (let [item-from-cart (peek @sub-resp)
+                      tok2b (extract-token item-from-cart)]
+                  (is (str/includes? item-from-cart "&larr; Back to Basket"))
+                  (is (not (str/includes? item-from-cart "&larr; Back to Shop")))
+                  (is (not (str/includes? item-from-cart "Go to Checkout")))
+                  (is (str/includes? item-from-cart "$act='nav'; $arg='cart'"))
+                  (boundary-request! shop-boundary {:method :post :path (str "/k/" tok2b)
+                                                    :body (json/write-str {:act "nav" :arg "cart"})})
+                  (step! 55)
+                  (let [back-cart (peek @sub-resp)
+                        tok2c (extract-token back-cart)]
+                    (is (str/includes? back-cart "Your Basket"))
+                    ;; Log in via Google, then click Buy
+                    (boundary-request! shop-boundary {:method :post :path (str "/k/" tok2c)
+                                                      :body (json/write-str {:act "social-login"
+                                                                             :provider "google"
+                                                                             :accessToken "valid-google-token"})})
+                    (step! 60)
+                    (step! 70)
+                    (let [authed-cart (peek @sub-resp)
+                          tok3 (extract-token authed-cart)]
+                      (is (str/includes? authed-cart "$act='buy'"))
+                      (is (str/includes? authed-cart ">Buy</button>"))
+                      (boundary-request! shop-boundary {:method :post :path (str "/k/" tok3)
+                                                        :body (json/write-str {:act "buy"})})
+                      (step! 80)
+                      (let [paid-cart (peek @sub-resp)
+                            tok4 (extract-token paid-cart)]
+                        (is (str/includes? paid-cart "Payment successful"))
+                        (is (not (str/includes? paid-cart "cart-badge")))
+                        ;; Order History for Google-logged-in user shows the order and does NOT prompt to Login
+                        (boundary-request! shop-boundary {:method :post :path (str "/k/" tok4)
+                                                          :body (json/write-str {:act "nav" :arg "orders"})})
+                        (step! 90)
+                        (let [orders-frame (peek @sub-resp)]
+                          (is (str/includes? orders-frame "Order History"))
+                          (is (str/includes? orders-frame "FL-1001"))
+                          (is (str/includes? orders-frame "Highland Country Sourdough"))
+                          (is (not (str/includes? orders-frame ">Login<"))))))))))))
         (finally
           ((:stop! site)))))))
+
+(deftest persistent-basket-in-dao-space-across-reload-test
+  (testing "basket items persist in dao.space and reload into fresh sessions for both guests and logged-in users"
+    (let [stub-verifier (fn [provider tok]
+                          (if (and (= provider "google") (= tok "valid-google-token"))
+                            {:provider "google" :name "Lan" :email "lan@dao.commerce"}
+                            (throw (ex-info "bad" {:reason "bad"}))))
+          site (main/assemble-site {:store-opts {:mode :mem}
+                                    :oauth-verifier stub-verifier})
+          shop-boundary (get-in site [:shop :boundary])
+          step! (:step! site)]
+      (try
+        ;; 1. Guest attaches basketId and adds a loaf -> persisted in dao.space
+        (let [b1 (boundary-request! shop-boundary {:method :get :path "/"})]
+          (step! 10)
+          (step! 20)
+          (let [tok0 (extract-token (second @b1))
+                sub1 (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
+            (step! 30)
+            (boundary-request! shop-boundary {:method :post :path (str "/k/" tok0)
+                                              :body (json/write-str {:act "attach-basket" :basketId "guest-reload-1"})})
+            (step! 40)
+            (step! 45)
+            (let [tok1 (extract-token (peek @sub1))]
+              (boundary-request! shop-boundary {:method :post :path (str "/k/" tok1)
+                                                :body (json/write-str {:act "add" :arg "highland-country-sourdough"})})
+              (step! 50)
+              (step! 55)
+              ;; Verify persisted in dao.space + dao.jing
+              (is (= {"highland-country-sourdough" 1}
+                     (store/get-basket (:store site) "guest-reload-1")))
+              (let [pub (store/published-db (:store site))
+                    bids (-> (q/q '[:find [?bid ...] :where [_ :basket/id ?bid]]
+                                  (q/current pub))
+                             q/collect)]
+                (is (some #{"guest-reload-1"} bids))))))
+
+        ;; 2. Simulate full page reload (brand-new session) with same guest basketId -> basket restored from dao.space
+        (let [b2 (boundary-request! shop-boundary {:method :get :path "/"})]
+          (step! 60)
+          (step! 70)
+          (let [tok0 (extract-token (second @b2))
+                sub2 (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
+            (step! 80)
+            (boundary-request! shop-boundary {:method :post :path (str "/k/" tok0)
+                                              :body (json/write-str {:act "attach-basket" :basketId "guest-reload-1"})})
+            (step! 90)
+            (step! 95)
+            (let [reloaded-frame (peek @sub2)
+                  tok1 (extract-token reloaded-frame)]
+              (is (str/includes? reloaded-frame "<span class=\"cart-badge\">1</span>"))
+
+              ;; 3. Guest logs in with Google -> basket migrates to email:lan@dao.commerce in dao.space
+              (boundary-request! shop-boundary {:method :post :path (str "/k/" tok1)
+                                                :body (json/write-str {:act "social-login"
+                                                                       :provider "google"
+                                                                       :accessToken "valid-google-token"
+                                                                       :basketId "guest-reload-1"})})
+              (step! 100)
+              (step! 110)
+              (step! 120)
+              (is (= {"highland-country-sourdough" 1}
+                     (store/get-basket (:store site) "email:lan@dao.commerce"))))))
+
+        ;; 4. Simulate full page reload for logged-in user -> basket restored from dao.space automatically on re-auth
+        (let [b3 (boundary-request! shop-boundary {:method :get :path "/"})]
+          (step! 130)
+          (step! 140)
+          (let [tok0 (extract-token (second @b3))
+                sub3 (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
+            (step! 150)
+            (boundary-request! shop-boundary {:method :post :path (str "/k/" tok0)
+                                              :body (json/write-str {:act "social-login"
+                                                                     :provider "google"
+                                                                     :accessToken "valid-google-token"
+                                                                     :basketId "guest-new"})})
+            (step! 160)
+            (step! 170)
+            (step! 180)
+            (let [restored-frame (peek @sub3)]
+              (is (str/includes? restored-frame "data-role=\"customer\""))
+              (is (str/includes? restored-frame "<span class=\"cart-badge\">1</span>")))))
+        (finally
+          ((:stop! site)))))))
+
+(deftest durable-dht-restart-persists-orders-and-baskets-test
+  (testing "order history, baskets, stock deductions, and added products survive full server restart in :dht mode"
+    (let [tmp-dir (.toFile (java.nio.file.Files/createTempDirectory "dao-commerce-dht-restart" (make-array java.nio.file.attribute.FileAttribute 0)))
+          dir-path (.getAbsolutePath tmp-dir)
+          auth {:provider "google" :name "Lan" :email "lan@dao.commerce"}
+          dht-opts {:dir dir-path :bind-host "127.0.0.1" :bind-port 0 :peers [] :publish? true}]
+      (try
+        ;; 1. First server run: save basket, place Buy order FL-1001, add product
+        (let [st1 (store/create-store {:mode :dht :dht-opts dht-opts})]
+          (try
+            (store/save-basket! st1 "email:lan@dao.commerce" {"dalat-pine-honey-oat-miche" 2} 1700000001000)
+            (let [oid1 (store/buy-order! st1 {:wallet nil
+                                              :auth auth
+                                              :cart {"highland-country-sourdough" 1}
+                                              :now-ms 1700000002000})]
+              (is (= "FL-1001" oid1))
+              (is (= 11 (store/stock-for st1 "highland-country-sourdough")))
+              (is (= 1 (count (store/list-orders-for-user st1 nil auth)))))
+            (finally
+              (store/close! st1))))
+
+        ;; Verify HEAD and content.jing exist on disk
+        (is (.exists (java.io.File. tmp-dir "HEAD")))
+        (is (.exists (java.io.File. tmp-dir "content.jing")))
+
+        ;; 2. Restart server against the exact same durable directory
+        (let [st2 (store/create-store {:mode :dht :dht-opts dht-opts})]
+          (try
+            (let [orders (store/list-orders-for-user st2 nil auth)]
+              (is (= 1 (count orders)))
+              (is (= "FL-1001" (:id (first orders))))
+              (is (= "Highland Country Sourdough" (:name (first (:items (first orders)))))))
+            (is (= {"dalat-pine-honey-oat-miche" 2}
+                   (store/get-basket st2 "email:lan@dao.commerce")))
+            (is (= 11 (store/stock-for st2 "highland-country-sourdough")))
+
+            ;; 3. Place a second order after restart -> continues cleanly as FL-1002
+            (let [oid2 (store/buy-order! st2 {:wallet nil
+                                              :auth auth
+                                              :cart {"dalat-pine-honey-oat-miche" 1}
+                                              :now-ms 1700000003000})]
+              (is (= "FL-1002" oid2))
+              (is (= 2 (count (store/list-orders-for-user st2 nil auth)))))
+            (finally
+              (store/close! st2))))
+        (finally
+          (doseq [f (reverse (file-seq tmp-dir))]
+            (.delete f)))))))
 
 (deftest edge-routing-and-static-security-test
   (testing "admin prefix stripping and static path traversal refusal"

@@ -11,7 +11,8 @@
 
 (def schema-tx
   [{:db/id "attr_product_slug" :db/ident :product/slug :db/unique :db.unique/identity}
-   {:db/id "attr_order_id" :db/ident :order/id :db/unique :db.unique/identity}])
+   {:db/id "attr_order_id" :db/ident :order/id :db/unique :db.unique/identity}
+   {:db/id "attr_basket_id" :db/ident :basket/id :db/unique :db.unique/identity}])
 
 (def seed-products
   [{:slug "highland-country-sourdough"
@@ -22,10 +23,10 @@
     :price-vnd 155000
     :unit "750g boule"
     :initial-stock 12
-    :description "Our signature 36-hour cold-fermented sourdough baked in Saigon stone deck ovens and dispatched overnight in chilled linen crates to Da Lat."
+    :description "Our signature 36-hour cold-fermented sourdough baked in stone deck ovens and dispatched overnight in chilled linen crates across Da Lat."
     :ingredients "Organic stone-milled wheat, whole dark rye, sea salt, 14-year family starter"
     :image "/images/highland-country-sourdough.jpg"
-    :fulfillment "Saigon Bake -> Da Lat Cold-Chain"
+    :fulfillment "Da Lat Bake -> Local Cold-Chain"
     :available? true}
    {:slug "dalat-pine-honey-oat-miche"
     :name "Da Lat Pine-Honey & Oat Miche"
@@ -38,7 +39,7 @@
     :description "Tender porridge-folded whole grain loaf sweetened gently with wildflower highland honey and rolled toasted oats."
     :ingredients "Whole wheat, toasted rolled oats, Lam Dong wildflower honey, malted barley"
     :image "/images/dalat-pine-honey-oat-miche.jpg"
-    :fulfillment "Saigon Bake -> Da Lat Cold-Chain"
+    :fulfillment "Da Lat Bake -> Local Cold-Chain"
     :available? true}
    {:slug "heritage-seeded-multigrain"
     :name "Heritage Seeded Multigrain Loaf"
@@ -51,7 +52,7 @@
     :description "Deeply nutty, crusted in golden flax, roasted pumpkin, sunflower, and black sesame seeds for misty highland mornings."
     :ingredients "Whole spelt, heritage red wheat, flaxseed, pumpkin seeds, sunflower, black sesame"
     :image "/images/heritage-seeded-multigrain.jpg"
-    :fulfillment "Saigon Bake -> Da Lat Cold-Chain"
+    :fulfillment "Da Lat Bake -> Local Cold-Chain"
     :available? true}
    {:slug "cardamom-brown-butter-brioche"
     :name "Cardamom Brown-Butter Morning Knots"
@@ -64,7 +65,7 @@
     :description "Hand-twisted sourdough brioche knots brushed with browned cultured butter, freshly cracked green cardamom, and raw cane sugar."
     :ingredients "Unbleached bread flour, cultured butter, free-range eggs, green cardamom, cane sugar"
     :image "/images/cardamom-brown-butter-brioche.jpg"
-    :fulfillment "Saigon Bake -> Da Lat Cold-Chain"
+    :fulfillment "Da Lat Bake -> Local Cold-Chain"
     :available? true}
    {:slug "stone-milled-grain-trio"
     :name "Stone-Milled Khorasan & Rye Flour Trio"
@@ -77,7 +78,7 @@
     :description "Freshly stone-milled whole grain flours packed immediately after milling to preserve natural oils and sweet wheat aroma."
     :ingredients "100% whole Khorasan wheat, dark rye, and heirloom red fife grain"
     :image "/images/stone-milled-grain-trio.jpg"
-    :fulfillment "Saigon Roastery & Mill -> Da Lat Express"
+    :fulfillment "Highland Mill -> Da Lat Express"
     :available? true}
    {:slug "weekly-dalat-bread-box"
     :name "Weekly Da Lat Highland Bread Subscription"
@@ -115,7 +116,7 @@
    "Da Lat — Ward 3 (Pine Hills)"
    "Da Lat — Tuyen Lam Lake"
    "Da Lat — Ward 8 & 9"
-   "Saigon — Bakery Pickup"])
+   "Da Lat — Bakery Pickup"])
 
 (defn valid-algo-address?
   [addr]
@@ -187,27 +188,32 @@
                   [eid :product/description (or (:description p) "") t datom/default-op]
                   [eid :product/ingredients (or (:ingredients p) "") t datom/default-op]
                   [eid :product/image (or (:image p) "/images/dao-commerce.jpg") t datom/default-op]
-                  [eid :product/fulfillment (or (:fulfillment p) "Saigon Bake -> Da Lat Cold-Chain") t datom/default-op]
+                  [eid :product/fulfillment (or (:fulfillment p) "Da Lat Bake -> Local Cold-Chain") t datom/default-op]
                   [eid :product/available? (if (some? (:available? p)) (boolean (:available? p)) true) t datom/default-op]]
             inv-eid (+ eid 10000)
             i-ds [[inv-eid :inventory/slug (:slug p) (inc t) datom/default-op]
                   [inv-eid :inventory/delta (long (or (:initial-stock p) 10)) (inc t) datom/default-op]
-                  [inv-eid :inventory/reason "initial-saigon-bake" (inc t) datom/default-op]]]
+                  [inv-eid :inventory/reason "initial-bake-batch" (inc t) datom/default-op]]]
         (recur (rest ps) (inc eid) (into cat-datoms p-ds) (into inv-datoms i-ds)))
       {:catalog-datoms cat-datoms
        :inventory-datoms inv-datoms
        :next-eid eid})))
 
-(defn create-domain-streams
-  "Create the append-only domain streams (`:catalog`, `:inventory`, `:orders`,
-   `:jing-intake`) and seed initial catalog + inventory transactions."
-  [{:keys [products] :or {products seed-products}}]
-  (let [catalog-s (new-log!)
-        inventory-s (new-log!)
-        orders-s (new-log!)
-        jing-intake-s (new-log!)
-        ;; Schema datoms (resolved integer eids)
-        schema-res (transact/prepare-tx {:base-datoms []
+(defn create-empty-domain-streams
+  "Create empty append-only domain streams (`:catalog`, `:inventory`, `:orders`,
+   `:baskets`, `:jing-intake`) with a fresh clock."
+  []
+  {:catalog (new-log!)
+   :inventory (new-log!)
+   :orders (new-log!)
+   :baskets (new-log!)
+   :jing-intake (new-log!)
+   :clock (atom {:next-t 1 :next-eid datom/first-user-id :order-seq 0})})
+
+(defn seed-domain-streams!
+  "Seed initial schema, catalog products, and initial inventory batches into `streams`."
+  [streams {:keys [products] :or {products seed-products}}]
+  (let [schema-res (transact/prepare-tx {:base-datoms []
                                          :tx-data schema-tx
                                          :next-t 1
                                          :next-eid datom/first-user-id})
@@ -215,13 +221,51 @@
         start-eid (+ datom/first-user-id 16)
         {:keys [catalog-datoms inventory-datoms next-eid]}
         (seed-product-datoms 1 start-eid products)]
-    (append-tx! catalog-s 1 (into schema-ds catalog-datoms))
-    (append-tx! inventory-s 2 inventory-datoms)
-    {:catalog catalog-s
-     :inventory inventory-s
-     :orders orders-s
-     :jing-intake jing-intake-s
-     :clock (atom {:next-t 3 :next-eid (+ next-eid 100) :order-seq 0})}))
+    (append-tx! (:catalog streams) 1 (into schema-ds catalog-datoms))
+    (append-tx! (:inventory streams) 2 inventory-datoms)
+    (reset! (:clock streams) {:next-t 3 :next-eid (+ next-eid 100) :order-seq 0})
+    streams))
+
+(defn- datom->stream-key
+  [[_e a _v _t _m]]
+  (case (namespace a)
+    "inventory" :inventory
+    "order" :orders
+    "basket" :baskets
+    :catalog))
+
+(defn- parse-order-seq
+  [order-id]
+  (when-let [[_ digits] (re-matches #"FL-(\d+)" (str order-id))]
+    (let [n (try (Long/parseLong digits) (catch Exception _ 0))]
+      (max 0 (- n 1000)))))
+
+(defn restore-domain-streams!
+  "Replay recovered `dao.space` datoms from a durable store into `streams` in
+   logical `t` order and restore the stream clock (`next-t`, `next-eid`, `order-seq`)."
+  [streams datoms]
+  (let [grouped (group-by (fn [d] [(datom->stream-key d) (nth d 3)]) datoms)
+        ordered (sort-by (fn [[[_k t] _ds]] t) grouped)
+        max-t (reduce max 0 (map #(nth % 3) datoms))
+        max-eid (reduce max datom/first-user-id (map #(nth % 0) datoms))
+        max-order-seq (reduce max 0
+                              (keep (fn [[_e a v _t _m]]
+                                      (when (= a :order/id)
+                                        (parse-order-seq v)))
+                                    datoms))]
+    (doseq [[[k t] ds] ordered]
+      (append-tx! (get streams k) t (vec ds)))
+    (reset! (:clock streams)
+            {:next-t (inc max-t)
+             :next-eid (+ max-eid 10)
+             :order-seq max-order-seq})
+    streams))
+
+(defn create-domain-streams
+  "Create the append-only domain streams (`:catalog`, `:inventory`, `:orders`,
+   `:baskets`, `:jing-intake`) and seed initial catalog + inventory transactions."
+  [{:keys [products] :or {products seed-products}}]
+  (seed-domain-streams! (create-empty-domain-streams) {:products products}))
 
 (defn next-t!
   [streams]

@@ -21,6 +21,16 @@
 
 (def ^:private storage-key "dao.commerce.auth")
 (def ^:private wallet-storage-key "dao.commerce.wallet")
+(def ^:private basket-storage-key "dao.commerce.basket-id")
+
+(defn- get-or-create-basket-id!
+  []
+  (try
+    (or (.getItem js/localStorage basket-storage-key)
+        (let [bid (str "guest-" (random-uuid))]
+          (.setItem js/localStorage basket-storage-key bid)
+          bid))
+    (catch :default _ "guest-default")))
 
 (defonce ^:private runtime-state
   (atom {:vm nil
@@ -103,6 +113,7 @@
       (do
         (.removeItem js/localStorage storage-key)
         (.removeItem js/localStorage wallet-storage-key)
+        (.removeItem js/localStorage basket-storage-key)
         (.removeItem js/localStorage "flourish.auth")
         (.removeItem js/localStorage "flourish.wallet")))
     (catch :default _ nil)))
@@ -161,16 +172,18 @@
         (save-auth! {:provider provider :name name :email email
                      :wallet wallet :token token
                      :lastActive (js/Date.now)})
-        (if (= provider "pera")
-          (do
-            (swap! runtime-state assoc :connected-address wallet)
-            (try (.setItem js/localStorage wallet-storage-key wallet) (catch :default _ nil))
-            (post-signals! {:act "wallet-connect" :wallet wallet}))
-          (post-signals! {:act "social-login"
-                          :provider provider
-                          :accessToken token
-                          :userName name
-                          :userEmail email})))
+        (let [bid (get-or-create-basket-id!)]
+          (if (= provider "pera")
+            (do
+              (swap! runtime-state assoc :connected-address wallet)
+              (try (.setItem js/localStorage wallet-storage-key wallet) (catch :default _ nil))
+              (post-signals! {:act "wallet-connect" :wallet wallet :basketId bid}))
+            (post-signals! {:act "social-login"
+                            :provider provider
+                            :accessToken token
+                            :basketId bid
+                            :userName name
+                            :userEmail email}))))
 
       "sync-logout"
       (let [base (:base-path (get-config))
@@ -451,31 +464,37 @@
   []
   (let [saved (load-saved-auth)
         idle-limit (:idle-timeout-ms (get-config))
-        now (js/Date.now)]
-    (when (and saved (:provider saved))
+        now (js/Date.now)
+        bid (get-or-create-basket-id!)
+        attach-guest! (fn [] (post-signals! {:act "attach-basket" :basketId bid}))]
+    (if (and saved (:provider saved))
       (if (and (:lastActive saved) (>= (- now (:lastActive saved)) idle-limit))
-        (save-auth! nil)
+        (do (save-auth! nil)
+            (attach-guest!))
         (if (= "pera" (:provider saved))
           (-> (get-pera-wallet)
               (.then (fn [^js pw] (.reconnectSession pw)))
               (.then (fn [^js accounts]
-                       (when (and accounts (pos? (.-length accounts)))
+                       (if (and accounts (pos? (.-length accounts)))
                          (dispatch-vm! {:op "login"
                                         :provider "pera"
                                         :name ""
                                         :email ""
                                         :token ""
                                         :wallet (aget accounts 0)
-                                        :now-ms (js/Date.now)}))))
-              (.catch (fn [_] nil)))
-          (when-not (str/blank? (:token saved))
+                                        :now-ms (js/Date.now)})
+                         (attach-guest!))))
+              (.catch (fn [_] (attach-guest!))))
+          (if-not (str/blank? (:token saved))
             (dispatch-vm! {:op "login"
                            :provider (:provider saved)
                            :name (or (:name saved) "")
                            :email (or (:email saved) "")
                            :token (:token saved)
                            :wallet ""
-                           :now-ms (js/Date.now)})))))))
+                           :now-ms (js/Date.now)})
+            (attach-guest!))))
+      (attach-guest!))))
 
 (defn- wire-activity-and-idle-timer!
   []
@@ -525,8 +544,5 @@
         (set-status-banner! flash))
       (catch :default _ nil))
     (wire-activity-and-idle-timer!)
-    (js/setTimeout
-      (fn []
-        (when (get-action-url)
-          (restore-session!)))
-      450)))
+    (when (get-action-url)
+      (restore-session!))))

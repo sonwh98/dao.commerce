@@ -560,6 +560,23 @@ a:hover {
   border-bottom: 1px solid var(--oat);
 }
 
+.cart-item-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--crust-dark);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cart-item-link:hover {
+  color: var(--crust);
+  text-decoration: underline;
+}
+
 .qty-controls {
   display: inline-flex;
   align-items: center;

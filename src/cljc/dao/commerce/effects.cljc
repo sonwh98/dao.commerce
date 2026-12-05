@@ -95,18 +95,67 @@
        :event {:http/method :post
                :http/body (json/write-str payload)}})))
 
+(defn- load-and-merge-basket!
+  [st clock-fn wallet auth guest-id cart]
+  (let [bid (store/basket-key wallet auth guest-id)
+        incoming (into {} (keep (fn [[k v]]
+                                  (let [q (long (or v 0))]
+                                    (when (pos? q) [(name k) q])))
+                                (or cart {})))]
+    (if-not bid
+      {:basket-id nil :incoming incoming :merged incoming}
+      (let [saved (store/get-basket st bid)
+            guest-saved (if (and guest-id (not= guest-id bid))
+                          (store/get-basket st guest-id)
+                          {})
+            extra (if (seq incoming) incoming guest-saved)
+            merged (if (and (seq extra) (not= extra saved))
+                     (merge-with + saved extra)
+                     saved)]
+        (when (not= merged saved)
+          (store/save-basket! st bid merged (clock-fn)))
+        (when (and guest-id (not= guest-id bid) (seq guest-saved))
+          (store/save-basket! st guest-id {} (clock-fn)))
+        {:basket-id bid :incoming incoming :merged merged}))))
+
 (defn- handle-shop-effect
   [st clock-fn oauth-verifier effect]
   (try
     (case (:op effect)
       "verify-social-login"
       (try
-        (let [verified (oauth-verifier (:provider effect) (:access-token effect))]
-          {:auth-verified verified})
+        (let [verified (oauth-verifier (:provider effect) (:access-token effect))
+              {:keys [basket-id merged]} (load-and-merge-basket!
+                                           st clock-fn nil verified
+                                           (:basket-id effect) (:cart effect))]
+          {:auth-verified verified
+           :cart merged
+           :basket-id basket-id})
         (catch #?(:clj clojure.lang.ExceptionInfo :default Exception) e
           {:auth-rejected (or (:reason (ex-data e)) (.getMessage e))})
         (catch #?(:clj Throwable :default Exception) e
           {:auth-rejected (str "Sign-in verification failed: " (.getMessage e))}))
+
+      "save-basket"
+      (do
+        (when-let [bid (store/basket-key (:wallet effect) (:auth effect) (:basket-id effect))]
+          (store/save-basket! st bid (:cart effect) (clock-fn)))
+        nil)
+
+      "load-basket"
+      (let [{:keys [basket-id incoming merged]} (load-and-merge-basket!
+                                                  st clock-fn
+                                                  (:wallet effect) (:auth effect)
+                                                  (:basket-id effect) (:cart effect))]
+        (when (not= merged incoming)
+          {:basket-loaded merged :basket-id basket-id}))
+
+      "buy-order"
+      (do
+        (store/buy-order! st (assoc effect :now-ms (clock-fn)))
+        (when-let [bid (store/basket-key (:wallet effect) (:auth effect) (:basket-id effect))]
+          (store/save-basket! st bid {} (clock-fn)))
+        nil)
 
       "create-order"
       (let [oid (store/create-order! st (assoc effect :now-ms (clock-fn)))]
@@ -179,7 +228,8 @@
         (swap! (:cursors fx) assoc-in [bucket lineage] (:cursor r))
         (doseq [model (:values r)
                 :when (and (map? model) (map? (:effect model)))]
-          (send-confirm! drv lineage (handler (:effect model))))))))
+          (when-let [reply (handler (:effect model))]
+            (send-confirm! drv lineage reply)))))))
 
 (defn step!
   "One explicit pass of the effects interpreter."

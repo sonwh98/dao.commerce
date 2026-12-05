@@ -1,13 +1,15 @@
 (ns dao.commerce.catalog-view
-  "Peer Interpreter 2: The Catalog & Inventory HTML Materializer.
-   Attaches its own independent cursors to `catalog-stream` and
-   `inventory-stream` (never querying `dao.space`!), folds datoms into an
-   immutable catalog + live-stock projection, and pre-materializes HTML
-   fragments ready for Datastar SSE."
+  "Peer Interpreter 2: The Stream-Native Hiccup View Materializer.
+   Attaches its own independent cursors to ALL four authoritative domain streams
+   (`:catalog`, `:inventory`, `:orders`, `:baskets`) — never querying `dao.space`
+   or `dao.commerce.indexer` — folds datoms into an immutable projection, and
+   constructs HTML views as Hiccup data structures rendered via `stigmergy.ikota`."
   (:require [dao.commerce.streams :as streams]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [dao.datom :as datom]
-            [dao.stream :as stream]))
+            [dao.stream :as stream]
+            [stigmergy.ikota :as ikota]))
 
 (defn- oldest-cursor
   [h]
@@ -22,7 +24,8 @@
         (recur (:dao.stream/cursor r) (conj acc (:dao.stream/value r)))
         {:cursor cur :values acc}))))
 
-(defn- esc
+(defn esc
+  "Escape HTML text and attribute values."
   [s]
   (-> (str s)
       (str/replace "&" "&amp;")
@@ -31,7 +34,7 @@
       (str/replace "\"" "&quot;")
       (str/replace "'" "&#39;")))
 
-(def ^:private attr->field
+(def ^:private product-attr->field
   {:product/slug :slug
    :product/name :name
    :product/kind :kind
@@ -45,15 +48,39 @@
    :product/fulfillment :fulfillment
    :product/available? :available?})
 
-(defn- apply-catalog-datom
-  [state [e a v _t m]]
+(def ^:private order-attr->field
+  {:order/id :id
+   :order/wallet :wallet
+   :order/items-edn :items-edn
+   :order/total-microalgo :total-microalgo
+   :order/total-vnd :total-vnd
+   :order/recipient :recipient
+   :order/phone :phone
+   :order/delivery-area :delivery-area
+   :order/delivery-address :delivery-address
+   :order/notes :notes
+   :order/tx-id :tx-id
+   :order/status :status
+   :order/created-ms :created-ms})
+
+(def ^:private basket-attr->field
+  {:basket/id :id
+   :basket/items-edn :items-edn
+   :basket/updated-ms :updated-ms})
+
+(defn- apply-entity-datom
+  [state table attr->field [e a v _t m]]
   (if-let [field (get attr->field a)]
     (if (= m (:db/retract datom/reserved))
-      (update-in state [:by-eid e] dissoc field)
+      (update-in state [table e] dissoc field)
       (-> state
-          (assoc-in [:by-eid e :eid] e)
-          (assoc-in [:by-eid e field] v)))
+          (assoc-in [table e :eid] e)
+          (assoc-in [table e field] v)))
     state))
+
+(defn- apply-catalog-datom
+  [state datom]
+  (apply-entity-datom state :by-eid product-attr->field datom))
 
 (defn- apply-inventory-datom
   [state [e a v _t m]]
@@ -64,10 +91,67 @@
       :inventory/delta (assoc-in state [:inv-events e :delta] (long v))
       state)))
 
+(defn- apply-order-datom
+  [state datom]
+  (apply-entity-datom state :orders-by-eid order-attr->field datom))
+
+(defn- apply-basket-datom
+  [state datom]
+  (apply-entity-datom state :baskets-by-eid basket-attr->field datom))
+
+(defn product-card-hiccup
+  "Build one product card as a Hiccup data structure for session `token`."
+  [p token]
+  (let [stock (:stock p)
+        in-stock? (pos? stock)
+        slug (esc (:slug p))
+        tok (esc token)
+        vnd (long (or (:price-vnd p) 0))]
+    [:article {:class "product-card"}
+     [:div {:class "product-media"}
+      [:img {:src (esc (:image p))
+             :alt (esc (:name p))
+             :onerror (str "this.onerror=null;this.src='/images/" slug ".svg';")}]
+      [:span {:class "kind-badge"} (esc (:kind p))]
+      (if in-stock?
+        [:span {:class "stock-badge"} (str stock " left")]
+        [:span {:class "stock-badge sold-out"} "Sold out"])]
+     [:div {:class "product-body"}
+      [:div {:class "product-category"} (str (esc (:category p)) " &middot; " (esc (:unit p)))]
+      [:h3 {:class "product-title"} (esc (:name p))]
+      [:p {:class "product-desc"} (esc (:description p))]
+      [:div {:class "product-meta"} (esc (:fulfillment p))]
+      [:div {:class "product-footer"}
+       [:div
+        [:div {:class "price-algo"} (esc (streams/format-algo (:price-microalgo p)))]
+        (when (pos? vnd)
+          [:div {:class "price-vnd"} (str "~" (esc (streams/format-price-vnd vnd)))])]
+       [:div {:style {:display "flex" :gap "0.4rem"}}
+        [:button {:type "button"
+                  :class "btn btn-outline btn-sm"
+                  "data-on:click" (str "$act='item'; $arg='" slug "'; @post('/k/" tok "')")}
+         "Details"]
+        (if in-stock?
+          [:button {:type "button"
+                    :class "btn btn-primary btn-sm"
+                    "data-on:click" (str "$act='add'; $arg='" slug "'; @post('/k/" tok "')")}
+           "Add"]
+          [:button {:type "button"
+                    :class "btn btn-outline btn-sm"
+                    :disabled "disabled"}
+           "Sold out"])]]]]))
+
+(defn- decode-items-edn
+  [s fallback]
+  (try
+    (let [v (edn/read-string (str s))]
+      (if (coll? v) v fallback))
+    (catch Exception _ fallback)))
+
 (defn- rebuild-derived
-  "Materialize sorted product list, live stock map, categories, and
-   pre-rendered per-product HTML card templates from the folded stream state."
-  [{:keys [by-eid inv-events] :as st}]
+  "Materialize sorted products, live stock, categories, orders, baskets, and
+   pre-rendered Hiccup card templates from the folded stream state."
+  [{:keys [by-eid inv-events orders-by-eid baskets-by-eid] :as st}]
   (let [stock-by-slug (reduce (fn [acc {:keys [slug delta]}]
                                 (if (and slug (number? delta))
                                   (update acc slug (fnil + 0) (long delta))
@@ -83,70 +167,58 @@
         available (vec (filter :available? products))
         by-slug (into {} (map (juxt :slug identity) products))
         categories (->> available (map :category) distinct sort vec)
-        ;; Pre-materialize each card's static HTML shell with a `{{TOKEN}}` slot
-        ;; so per-session projection is a fast string substitution, never a DB query.
-        cards-by-slug
-        (into {}
-              (map (fn [p]
-                     (let [stock (:stock p)
-                           in-stock? (pos? stock)
-                           stock-badge (if in-stock?
-                                         (str "<span class=\"stock-badge\">" stock " left</span>")
-                                         "<span class=\"stock-badge sold-out\">Sold out</span>")
-                           add-btn (if in-stock?
-                                     (str "<button type=\"button\" class=\"btn btn-primary btn-sm\" "
-                                          "data-on:click=\"$act='add'; $arg='" (esc (:slug p))
-                                          "'; @post('/k/{{TOKEN}}')\">Add</button>")
-                                     "<button type=\"button\" class=\"btn btn-outline btn-sm\" disabled>Sold out</button>")]
-                       [(:slug p)
-                        (str "<article class=\"product-card\">"
-                             "<div class=\"product-media\">"
-                             "<img src=\"" (esc (:image p)) "\" alt=\"" (esc (:name p))
-                             "\" onerror=\"this.onerror=null;this.src='/images/" (esc (:slug p)) ".svg';\">"
-                             "<span class=\"kind-badge\">" (esc (:kind p)) "</span>"
-                             stock-badge
-                             "</div>"
-                             "<div class=\"product-body\">"
-                             "<div class=\"product-category\">" (esc (:category p)) " &middot; " (esc (:unit p)) "</div>"
-                             "<h3 class=\"product-title\">" (esc (:name p)) "</h3>"
-                             "<p class=\"product-desc\">" (esc (:description p)) "</p>"
-                             "<div class=\"product-meta\">" (esc (:fulfillment p)) "</div>"
-                             "<div class=\"product-footer\">"
-                             "<div>"
-                             "<div class=\"price-algo\">" (esc (streams/format-algo (:price-microalgo p))) "</div>"
-                             (when (pos? (long (or (:price-vnd p) 0)))
-                               (str "<div class=\"price-vnd\">~" (esc (streams/format-price-vnd (:price-vnd p))) "</div>"))
-                             "</div>"
-                             "<div style=\"display:flex;gap:0.4rem;\">"
-                             "<button type=\"button\" class=\"btn btn-outline btn-sm\" "
-                             "data-on:click=\"$act='item'; $arg='" (esc (:slug p))
-                             "'; @post('/k/{{TOKEN}}')\">Details</button>"
-                             add-btn
-                             "</div></div></div></article>")])))
-              products)]
+        cards-by-slug (into {}
+                            (map (fn [p]
+                                   [(:slug p) (product-card-hiccup p "{{TOKEN}}")]))
+                            products)
+        orders (->> (vals orders-by-eid)
+                    (filter :id)
+                    (map (fn [o]
+                           (assoc o :items (decode-items-edn (:items-edn o) []))))
+                    (sort-by #(long (or (:created-ms %) 0)) >)
+                    vec)
+        orders-by-customer (reduce (fn [acc o]
+                                     (update acc (:wallet o) (fnil conj []) o))
+                                   {}
+                                   orders)
+        baskets-by-id (into {}
+                            (keep (fn [b]
+                                    (when (:id b)
+                                      [(:id b) (decode-items-edn (:items-edn b) {})])))
+                            (vals baskets-by-eid))]
     (assoc st
            :stock stock-by-slug
            :products products
            :available available
            :by-slug by-slug
            :categories categories
-           :cards-by-slug cards-by-slug)))
+           :cards-by-slug cards-by-slug
+           :orders orders
+           :orders-by-customer orders-by-customer
+           :baskets-by-id baskets-by-id)))
 
 (defn create-materializer
-  "Attach the HTML catalog & inventory materializer to `streams`."
+  "Attach the stream-native Hiccup view materializer to all four domain streams."
   [streams]
   {:streams streams
    :state (atom {:by-eid {}
                  :inv-events {}
+                 :orders-by-eid {}
+                 :baskets-by-eid {}
                  :stock {}
                  :products []
                  :available []
                  :by-slug {}
                  :categories []
                  :cards-by-slug {}
+                 :orders []
+                 :orders-by-customer {}
+                 :baskets-by-id {}
                  :version 0
                  :cursors {:catalog (oldest-cursor (:catalog streams))
-                           :inventory (oldest-cursor (:inventory streams))}})})
+                           :inventory (oldest-cursor (:inventory streams))
+                           :orders (oldest-cursor (:orders streams))
+                           :baskets (oldest-cursor (:baskets streams))}})})
 
 (defn- tx-datoms
   [batch]
@@ -157,15 +229,20 @@
     :else []))
 
 (defn step!
-  "Explicitly advance this interpreter's cursors over `catalog-stream` and
-   `inventory-stream` and re-materialize the HTML catalog & stock view when
+  "Explicitly advance this interpreter's cursors over `:catalog`, `:inventory`,
+   `:orders`, and `:baskets` and re-materialize the Hiccup view projection when
    new facts arrive. Returns true if the materialized view changed."
   [mat]
   (let [{:keys [streams state]} mat
         {:keys [cursors]} @state
         c-drain (drain-stream (:catalog streams) (:catalog cursors))
         i-drain (drain-stream (:inventory streams) (:inventory cursors))
-        changed? (boolean (or (seq (:values c-drain)) (seq (:values i-drain))))]
+        o-drain (drain-stream (:orders streams) (:orders cursors))
+        b-drain (drain-stream (:baskets streams) (:baskets cursors))
+        changed? (boolean (or (seq (:values c-drain))
+                              (seq (:values i-drain))
+                              (seq (:values o-drain))
+                              (seq (:values b-drain))))]
     (when changed?
       (swap! state
              (fn [st]
@@ -176,23 +253,32 @@
                      st2 (reduce (fn [acc batch]
                                    (reduce apply-inventory-datom acc (tx-datoms batch)))
                                  st1
-                                 (:values i-drain))]
-                 (-> st2
+                                 (:values i-drain))
+                     st3 (reduce (fn [acc batch]
+                                   (reduce apply-order-datom acc (tx-datoms batch)))
+                                 st2
+                                 (:values o-drain))
+                     st4 (reduce (fn [acc batch]
+                                   (reduce apply-basket-datom acc (tx-datoms batch)))
+                                 st3
+                                 (:values b-drain))]
+                 (-> st4
                      rebuild-derived
                      (update :version inc)
                      (assoc :cursors {:catalog (:cursor c-drain)
-                                      :inventory (:cursor i-drain)}))))))
+                                      :inventory (:cursor i-drain)
+                                      :orders (:cursor o-drain)
+                                      :baskets (:cursor b-drain)}))))))
     changed?))
 
 (defn snapshot
   [mat]
   @(:state mat))
 
-(defn render-catalog-grid
-  "Project the pre-materialized product cards matching `category` and `search`
-   for session `token`."
+(defn catalog-grid-hiccup
+  "Build the filtered catalog grid as a Hiccup data structure from the stream-folded view."
   [mat token category search]
-  (let [{:keys [available cards-by-slug]} (snapshot mat)
+  (let [{:keys [available]} (snapshot mat)
         q-low (str/lower-case (str/trim (str search)))
         shown (->> available
                    (filter (fn [p]
@@ -203,12 +289,12 @@
                                       (str/includes? (str/lower-case (:ingredients p)) q-low)
                                       (str/includes? (str/lower-case (:kind p)) q-low))))))]
     (if (empty? shown)
-      "<div class=\"panel\"><p>No products or services match your current filter.</p></div>"
-      (str "<section class=\"product-grid\">"
-           (apply str
-                  (map (fn [p]
-                         (str/replace (get cards-by-slug (:slug p) "")
-                                      "{{TOKEN}}"
-                                      (esc token)))
-                       shown))
-           "</section>"))))
+      [:div {:class "panel"}
+       [:p "No products or services match your current filter."]]
+      (into [:section {:class "product-grid"}]
+            (map #(product-card-hiccup % token) shown)))))
+
+(defn render-catalog-grid
+  "Render the Hiccup catalog grid to HTML via `stigmergy.ikota`."
+  [mat token category search]
+  (ikota/hiccup->html-str (catalog-grid-hiccup mat token category search)))
