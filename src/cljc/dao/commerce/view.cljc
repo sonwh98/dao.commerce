@@ -772,6 +772,8 @@
      (into [:div {:id "dao-commerce-app"
                   :data-token (esc token)
                   :data-role (name role)
+                  :data-wallet-challenge (esc (str "dao.commerce:wallet-login:" token))
+                  :data-verified-wallet (esc (or (:wallet model) ""))
                   :data-signals "{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
            (concat
              (shop-header-hiccup config token model (:count summary))
@@ -920,6 +922,8 @@
                      (admin-orders-panel-hiccup snap "/admin" token (:status-filter model) "update-order-status"))]))]
     (into [:div {:id "dao-commerce-admin"
                  :data-token (esc token)
+                 :data-wallet-challenge (esc (str "dao.commerce:wallet-login:" token))
+                 :data-verified-wallet (esc (or (:wallet model) ""))
                  :data-signals "{act:'',arg:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
           (concat
             (admin-header-hiccup token model)

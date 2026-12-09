@@ -61,17 +61,20 @@
                      e (get ev :email "")
                      w (get ev :wallet "")
                      tok (get ev :token "")
+                     ch (get ev :challenge "")
                      eff (assoc
                            (assoc
                              (assoc
                                (assoc
                                  (assoc
-                                   (assoc {} :op "sync-login")
-                                   :provider p)
-                                 :name n)
-                               :email e)
-                             :wallet w)
-                           :token tok)]
+                                   (assoc
+                                     (assoc {} :op "sync-login")
+                                     :provider p)
+                                   :name n)
+                                 :email e)
+                               :wallet w)
+                             :token tok)
+                           :challenge ch)]
                  (do
                    (stream/put! out
                      (assoc

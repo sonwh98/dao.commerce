@@ -94,6 +94,18 @@
                           (do
                             (emit page wallet auth loaded category search selected item-from "" "" nil)
                             (lp page wallet auth bid loaded category search selected item-from)))
+                        (if (get trusted :wallet-verified)
+                          (let [w (get trusted :wallet-verified)
+                                au (if auth auth (assoc {} :provider "pera"))
+                                loaded (if (get trusted :cart) (get trusted :cart) cart)
+                                bid (if (get trusted :basket-id) (get trusted :basket-id) basket-id)]
+                            (do
+                              (emit page w au loaded category search selected item-from "success" "Signed in with Pera Wallet." nil)
+                              (lp page w au bid loaded category search selected item-from)))
+                          (if (get trusted :wallet-rejected)
+                            (do
+                              (emit page wallet auth cart category search selected item-from "error" (get trusted :wallet-rejected) nil)
+                              (lp page wallet auth basket-id cart category search selected item-from))
                         (if (get trusted :auth-verified)
                           (let [au (get trusted :auth-verified)
                                 loaded (if (get trusted :cart) (get trusted :cart) cart)
@@ -167,13 +179,21 @@
                                                       (save-basket-eff wallet auth basket-id {}))
                                                 (lp page wallet auth basket-id {} category search selected item-from))
                                               (if (= a "wallet-connect")
-                                                (let [w (get s :wallet)
-                                                      au (if auth auth (assoc {} :provider "pera"))
-                                                      bid (if (get s :basketId) (get s :basketId) basket-id)]
+                                                (let [bid (if (get s :basketId) (get s :basketId) basket-id)
+                                                      eff (assoc
+                                                            (assoc
+                                                              (assoc
+                                                                (assoc
+                                                                  (assoc
+                                                                    (assoc {} :op "verify-wallet-login")
+                                                                    :wallet (get s :wallet))
+                                                                  :wallet-proof (get s :walletProof))
+                                                                :wallet-challenge (get s :walletChallenge))
+                                                              :basket-id bid)
+                                                            :cart cart)]
                                                   (do
-                                                    (emit page w au cart category search selected item-from "success" "Signed in with Pera Wallet."
-                                                          (load-basket-eff w au bid cart))
-                                                    (lp page w au bid cart category search selected item-from)))
+                                                    (emit page wallet auth cart category search selected item-from "" "Verifying wallet ownership..." eff)
+                                                    (lp page wallet auth bid cart category search selected item-from)))
                                                 (if (= a "social-login")
                                                   (let [bid (if (get s :basketId) (get s :basketId) basket-id)
                                                         eff (assoc
@@ -280,31 +300,35 @@
                                                                       (emit "cart" wallet auth cart category search nil "catalog" "error" "Please sign in to complete your purchase." nil)
                                                                       (lp "cart" wallet auth basket-id cart category search nil "catalog")))
                                                                   (if (= a "submit-order")
-                                                                    (let [w (if (get s :wallet) (get s :wallet) wallet)
-                                                                          eff (assoc
-                                                                                (assoc
+                                                                    (if wallet
+                                                                      (let [eff (assoc
                                                                                   (assoc
                                                                                     (assoc
                                                                                       (assoc
                                                                                         (assoc
                                                                                           (assoc
                                                                                             (assoc
-                                                                                              (assoc {} :op "create-order")
-                                                                                              :wallet w)
-                                                                                            :cart cart)
-                                                                                          :tx-id (get s :txId))
-                                                                                        :recipient (get s :recipient))
-                                                                                      :phone (get s :phone))
-                                                                                    :delivery-area (get s :deliveryArea))
-                                                                                  :delivery-address (get s :deliveryAddress))
-                                                                                :notes (get s :notes))]
+                                                                                              (assoc
+                                                                                                (assoc {} :op "create-order")
+                                                                                                :wallet wallet)
+                                                                                              :cart cart)
+                                                                                            :tx-id (get s :txId))
+                                                                                          :recipient (get s :recipient))
+                                                                                        :phone (get s :phone))
+                                                                                      :delivery-area (get s :deliveryArea))
+                                                                                    :delivery-address (get s :deliveryAddress))
+                                                                                  :notes (get s :notes))]
+                                                                        (do
+                                                                          (emit page wallet auth cart category search selected item-from
+                                                                                "" "Recording your Algorand order..." eff)
+                                                                          (lp page wallet auth basket-id cart category search selected item-from)))
                                                                       (do
-                                                                        (emit page w auth cart category search selected item-from
-                                                                              "" "Recording your Algorand order..." eff)
-                                                                        (lp page w auth basket-id cart category search selected item-from)))
+                                                                        (emit page wallet auth cart category search selected item-from
+                                                                              "error" "Please sign in with a verified Pera Wallet first." nil)
+                                                                        (lp page wallet auth basket-id cart category search selected item-from)))
                                                                     (do
                                                                       (emit page wallet auth cart category search selected item-from "" "" nil)
-                                                                      (lp page wallet auth basket-id cart category search selected item-from)))))))))))))))))))))))))))))))))))
+                                                                      (lp page wallet auth basket-id cart category search selected item-from)))))))))))))))))))))))))))))))))))))
         (emit "catalog" nil nil {} "" "" nil "catalog" "" "" nil)
         (lp "catalog" nil nil nil {} "" "" nil "catalog")))])
 
@@ -342,6 +366,15 @@
                   trusted (if (= (get s :_effect-secret) effect-secret) s {})
                   a (get s :act)
                   arg (get s :arg)]
+              (if (get trusted :wallet-verified)
+                (let [w (get trusted :wallet-verified)]
+                  (do
+                    (emit tab w status-filter "success" "Merchant Pera Wallet connected." nil)
+                    (lp tab w status-filter)))
+                (if (get trusted :wallet-rejected)
+                  (do
+                    (emit tab wallet status-filter "error" (get trusted :wallet-rejected) nil)
+                    (lp tab wallet status-filter))
               (if (get trusted :admin-saved)
                 (do
                   (emit tab wallet status-filter "success" (get trusted :admin-saved) nil)
@@ -359,10 +392,16 @@
                         (emit "orders" wallet arg "" "" nil)
                         (lp "orders" wallet arg))
                       (if (= a "wallet-connect")
-                        (let [w (get s :wallet)]
+                        (let [eff (assoc
+                                    (assoc
+                                      (assoc
+                                        (assoc {} :op "verify-wallet-login")
+                                        :wallet (get s :wallet))
+                                      :wallet-proof (get s :walletProof))
+                                    :wallet-challenge (get s :walletChallenge))]
                           (do
-                            (emit tab w status-filter "success" "Merchant Pera Wallet connected." nil)
-                            (lp tab w status-filter)))
+                            (emit tab wallet status-filter "" "Verifying merchant wallet ownership..." eff)
+                            (lp tab wallet status-filter)))
                         (if (= a "wallet-disconnect")
                           (emit "orders" nil "" "" "Signed out." nil)
                           (if (= a "logout")
@@ -431,7 +470,7 @@
                                       (lp "products" wallet status-filter)))
                                   (do
                                     (emit tab wallet status-filter "" "" nil)
-                                    (lp tab wallet status-filter)))))))))))))))))
+                                    (lp tab wallet status-filter)))))))))))))))))))
         (emit "orders" nil "" "" "" nil)
         (lp "orders" nil "")))])
 

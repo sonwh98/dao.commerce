@@ -324,8 +324,15 @@
 
 (deftest storefront-end-to-end-order-flow-test
   (testing "customer connects Pera wallet, adds loaf to basket, submits Algorand order, and live stock decrements"
-    (let [site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}
-                                    :clock-fn (constantly 1700000001000)})
+    (let [stub-wallet-verifier (fn [w proof ch]
+                                 (if (and (= w customer-wallet)
+                                          (= proof "valid-customer-proof")
+                                          (str/starts-with? (str ch) "dao.commerce:wallet-login:"))
+                                   w
+                                   (throw (ex-info "bad proof" {:reason "Invalid wallet proof."}))))
+          site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}
+                                    :clock-fn (constantly 1700000001000)
+                                    :wallet-verifier stub-wallet-verifier})
           shop-boundary (get-in site [:shop :boundary])
           step! (:step! site)]
       (try
@@ -343,8 +350,11 @@
               (is (= "text/event-stream" (get-in @sub-resp [0 1 "content-type"])))
               (boundary-request! shop-boundary {:method :post :path (str "/k/" tok0)
                                                 :body (json/write-str {:act "wallet-connect"
-                                                                       :wallet customer-wallet})})
+                                                                       :wallet customer-wallet
+                                                                       :walletProof "valid-customer-proof"
+                                                                       :walletChallenge (str "dao.commerce:wallet-login:" tok0)})})
               (step! 40)
+              (step! 45)
               (let [tok1 (extract-token (peek @sub-resp))]
                 (is (some? tok1))
                 (boundary-request! shop-boundary {:method :post :path (str "/k/" tok1)
@@ -375,7 +385,14 @@
 
 (deftest admin-backend-adds-product-and-batch-visible-on-storefront-test
   (testing "merchant publishes product and bake batch via streams; storefront materializer shows both"
-    (let [site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}})
+    (let [stub-wallet-verifier (fn [w proof ch]
+                                 (if (and (= w admin-wallet)
+                                          (= proof "valid-admin-proof")
+                                          (str/starts-with? (str ch) "dao.commerce:wallet-login:"))
+                                   w
+                                   (throw (ex-info "bad proof" {:reason "Invalid wallet proof."}))))
+          site (main/assemble-site {:store-opts {:mode :mem :admin-wallets #{admin-wallet}}
+                                    :wallet-verifier stub-wallet-verifier})
           admin-boundary (get-in site [:admin :boundary])
           shop-boundary (get-in site [:shop :boundary])
           step! (:step! site)]
@@ -388,8 +405,11 @@
             (step! 30)
             (boundary-request! admin-boundary {:method :post :path (str "/k/" tok0)
                                                :body (json/write-str {:act "wallet-connect"
-                                                                      :wallet admin-wallet})})
+                                                                      :wallet admin-wallet
+                                                                      :walletProof "valid-admin-proof"
+                                                                      :walletChallenge (str "dao.commerce:wallet-login:" tok0)})})
             (step! 40)
+            (step! 45)
             (let [tok1 (extract-token (peek @sub-resp))]
               (is (str/includes? (peek @sub-resp) "Customer Orders"))
               (boundary-request! admin-boundary

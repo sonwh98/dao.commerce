@@ -1,8 +1,11 @@
-{:deps {:aliases [:cljs]}
+{:deps {:aliases [:cljs :cljs-test]}
 
  :builds
  {:client {:target :browser
            :output-dir "resources/public/js"
            :asset-path "/js"
            :js-options {:js-package-dirs ["node_modules" "../datomworld/node_modules"]}
-           :modules {:dao-commerce-client {:init-fn dao.commerce.browser/init}}}}}
+           :modules {:dao-commerce-client {:init-fn dao.commerce.browser/init}}}
+  :browser-test {:target :node-test
+                 :output-to "target/browser-test.js"
+                 :ns-regexp "^dao\\.commerce\\.browser-test$"}}}

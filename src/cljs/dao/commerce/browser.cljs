@@ -71,6 +71,16 @@
           base (:base-path (get-config))]
       (str base "/k/" token))))
 
+(defn- get-wallet-challenge
+  []
+  (when-let [^js el (.querySelector js/document "[data-wallet-challenge]")]
+    (.getAttribute el "data-wallet-challenge")))
+
+(defn- get-verified-wallet
+  []
+  (when-let [^js el (.querySelector js/document "[data-verified-wallet]")]
+    (str/trim (or (.getAttribute el "data-verified-wallet") ""))))
+
 (defn- post-signals!
   [signals]
   (if-let [url (get-action-url)]
@@ -164,20 +174,24 @@
       (hide-modal!)
 
       "sync-login"
-      (let [{:keys [provider name email wallet token]} eff]
+      (let [{:keys [provider name email wallet token challenge]} eff]
         (hide-modal!)
         (swap! runtime-state assoc
                :active-provider provider
                :active-token token)
         (save-auth! {:provider provider :name name :email email
-                     :wallet wallet :token token
+                     :wallet wallet :token (if (= provider "pera") "" token)
                      :lastActive (js/Date.now)})
         (let [bid (get-or-create-basket-id!)]
           (if (= provider "pera")
             (do
               (swap! runtime-state assoc :connected-address wallet)
               (try (.setItem js/localStorage wallet-storage-key wallet) (catch :default _ nil))
-              (post-signals! {:act "wallet-connect" :wallet wallet :basketId bid}))
+              (post-signals! {:act "wallet-connect"
+                              :wallet wallet
+                              :walletProof token
+                              :walletChallenge challenge
+                              :basketId bid}))
             (post-signals! {:act "social-login"
                             :provider provider
                             :accessToken token
@@ -367,6 +381,33 @@
           (.catch (fn [_]
                     (set-modal-error! "Could not load Facebook Login SDK (https://connect.facebook.net/en_US/sdk.js).")))))))
 
+(defn- bytes->base64
+  [^js u8]
+  (let [n (.-length u8)
+        chunks #js []]
+    (dotimes [i n]
+      (.push chunks (.fromCharCode js/String (aget u8 i))))
+    (js/btoa (.join chunks ""))))
+
+(defn- sign-wallet-challenge!
+  [^js pw addr]
+  (let [challenge (get-wallet-challenge)]
+    (cond
+      (str/blank? challenge)
+      (js/Promise.reject (js/Error. "Missing session wallet login challenge."))
+
+      (not (fn? (.-signData pw)))
+      (js/Promise.reject (js/Error. "Connected Pera Wallet does not support signData ownership proof."))
+
+      :else
+      (let [data-bytes (.encode (js/TextEncoder.) challenge)]
+        (set-status-banner! "Please approve the sign-in ownership proof in Pera Wallet...")
+        (-> (.signData pw #js [#js {:data data-bytes :message "Sign in to dao.commerce"}] addr)
+            (.then (fn [^js sigs]
+                     (if (and sigs (pos? (.-length sigs)))
+                       {:challenge challenge :proof (bytes->base64 (aget sigs 0))}
+                       (js/Promise.reject (js/Error. "Pera Wallet returned an empty signature.")))))))))) 
+
 (defn login-pera!
   []
   (set-modal-error! "")
@@ -377,28 +418,47 @@
                    (.then (fn [^js accounts]
                             (when-let [^js conn (.-connector pw)]
                               (.on conn "disconnect" (fn [] (dispatch-vm! {:op "logout" :now-ms (js/Date.now)}))))
-                            (set-status-banner! "")
                             (when (and accounts (pos? (.-length accounts)))
                               (let [addr (aget accounts 0)]
-                                (dispatch-vm! {:op "login"
-                                               :provider "pera"
-                                               :name ""
-                                               :email ""
-                                               :token ""
-                                               :wallet addr
-                                               :now-ms (js/Date.now)}))))))))
+                                (-> (sign-wallet-challenge! pw addr)
+                                    (.then (fn [{:keys [challenge proof]}]
+                                             (set-status-banner! "")
+                                             (dispatch-vm! {:op "login"
+                                                            :provider "pera"
+                                                            :name ""
+                                                            :email ""
+                                                            :token proof
+                                                            :challenge challenge
+                                                            :wallet addr
+                                                            :now-ms (js/Date.now)})))))))))))
       (.catch (fn [^js err]
                 (let [^js data (when err (.-data err))
                       closed? (= "CONNECT_MODAL_CLOSED" (when data (.-type data)))]
                   (set-status-banner! "")
                   (when-not closed?
-                    (set-modal-error! (str "Could not connect to Pera Wallet: "
+                    (set-modal-error! (str "Could not verify Pera Wallet: "
                                            (or (when err (.-message err)) "cancelled")))))))))
 
-(defn pay-and-submit-order!
-  [total-micro-algo summary-text]
+(defn pay-and-submit-order-with-deps!
+  "Execute Algorand payment and order submission with injectable dependencies
+   for deterministic browser-host testing. Verifies the server-confirmed session
+   wallet both on entry and again after Pera `signTransaction` resolves before
+   broadcasting `sendRawTransaction`."
+  [total-micro-algo summary-text {:keys [get-pera-wallet-fn import-algosdk-fn post-signals-fn set-status-fn]
+                                  :or {get-pera-wallet-fn get-pera-wallet
+                                       import-algosdk-fn #(import-module "algosdk")
+                                       post-signals-fn post-signals!
+                                       set-status-fn set-status-banner!}}]
   (let [{:keys [network merchant-wallet]} (get-config)
-        addr (:connected-address @runtime-state)
+        expected-addr (:connected-address @runtime-state)
+        verified-wallet (get-verified-wallet)
+        expected-action-url (get-action-url)
+        session-still-authorized? (fn []
+                                    (and (not (str/blank? expected-addr))
+                                         (not (str/blank? expected-action-url))
+                                         (= expected-addr (:connected-address @runtime-state))
+                                         (= expected-addr (get-verified-wallet))
+                                         (= expected-action-url (get-action-url))))
         ^js r-el (.getElementById js/document "order-recipient")
         ^js p-el (.getElementById js/document "order-phone")
         ^js a-el (.getElementById js/document "order-area")
@@ -410,55 +470,81 @@
         address (str/trim (or (when ad-el (.-value ad-el)) ""))
         notes (str/trim (or (when n-el (.-value n-el)) ""))]
     (cond
-      (str/blank? addr)
-      (set-status-banner! "Please connect your Pera Wallet first to pay." true)
+      (or (str/blank? expected-addr)
+          (str/blank? verified-wallet)
+          (str/blank? expected-action-url)
+          (not= expected-addr verified-wallet))
+      (do
+        (set-status-fn "Please verify your Pera Wallet sign-in before paying." true)
+        (js/Promise.resolve {:broadcasted? false :reason :unverified-entry}))
 
       (or (str/blank? recipient) (str/blank? phone) (str/blank? address))
-      (set-status-banner! "Please fill in your recipient name, phone number, and Da Lat delivery address." true)
+      (do
+        (set-status-fn "Please fill in your recipient name, phone number, and Da Lat delivery address." true)
+        (js/Promise.resolve {:broadcasted? false :reason :missing-delivery}))
 
       :else
       (do
-        (set-status-banner! "Preparing Algorand payment transaction...")
-        (-> (js/Promise.all #js [(get-pera-wallet) (import-module "algosdk")])
+        (set-status-fn "Preparing Algorand payment transaction...")
+        (-> (js/Promise.all #js [(get-pera-wallet-fn) (import-algosdk-fn)])
             (.then (fn [arr]
-                     (let [^js pw (aget arr 0)
-                           ^js mod (aget arr 1)
-                           ^js algosdk (or (.-default mod) mod)
-                           algod-url (get algod-urls network (get algod-urls "testnet"))
-                           Algodv2 (.-Algodv2 algosdk)
-                           ^js algod (new Algodv2 "" algod-url "")
-                           ^js req (.getTransactionParams algod)]
-                       (-> (.do req)
-                           (.then (fn [params]
-                                    (let [note-bytes (.encode (js/TextEncoder.) (str "dao.commerce: " summary-text))
-                                          txn (.makePaymentTxnWithSuggestedParamsFromObject
-                                                algosdk
-                                                #js {:from addr
-                                                     :to merchant-wallet
-                                                     :amount (js/Number total-micro-algo)
-                                                     :note note-bytes
-                                                     :suggestedParams params})]
-                                      (set-status-banner! "Please approve the payment in your Pera Wallet app...")
-                                      (-> (.signTransaction pw #js [#js [#js {:txn txn :signers #js [addr]}]])
-                                          (.then (fn [signed]
-                                                   (set-status-banner! (str "Broadcasting payment to Algorand " network "..."))
-                                                   (let [^js send-req (.sendRawTransaction algod signed)]
-                                                     (.do send-req))))
-                                          (.then (fn [^js res]
-                                                   (let [tx-id (.-txId res)]
-                                                     (set-status-banner! "")
-                                                     (post-signals! {:act "submit-order"
-                                                                     :wallet addr
-                                                                     :txId tx-id
-                                                                     :recipient recipient
-                                                                     :phone phone
-                                                                     :deliveryArea area
-                                                                     :deliveryAddress address
-                                                                     :notes notes}))))))))))))
+                     (if-not (session-still-authorized?)
+                       (do
+                         (set-status-fn "Wallet session changed before signing. Payment cancelled." true)
+                         {:broadcasted? false :reason :session-changed-before-sign})
+                       (let [^js pw (aget arr 0)
+                             ^js mod (aget arr 1)
+                             ^js algosdk (or (.-default mod) mod)
+                             algod-url (get algod-urls network (get algod-urls "testnet"))
+                             Algodv2 (.-Algodv2 algosdk)
+                             ^js algod (new Algodv2 "" algod-url "")
+                             ^js req (.getTransactionParams algod)]
+                         (-> (.do req)
+                             (.then (fn [params]
+                                      (if-not (session-still-authorized?)
+                                        (do
+                                          (set-status-fn "Wallet session changed before signing. Payment cancelled." true)
+                                          {:broadcasted? false :reason :session-changed-before-sign})
+                                        (let [note-bytes (.encode (js/TextEncoder.) (str "dao.commerce: " summary-text))
+                                              txn (.makePaymentTxnWithSuggestedParamsFromObject
+                                                    algosdk
+                                                    #js {:from expected-addr
+                                                         :to merchant-wallet
+                                                         :amount (js/Number total-micro-algo)
+                                                         :note note-bytes
+                                                         :suggestedParams params})]
+                                          (set-status-fn "Please approve the payment in your Pera Wallet app...")
+                                          (-> (.signTransaction pw #js [#js [#js {:txn txn :signers #js [expected-addr]}]])
+                                              (.then (fn [signed]
+                                                       (if-not (session-still-authorized?)
+                                                         (do
+                                                           (set-status-fn "Wallet session changed during signing. Payment broadcast aborted." true)
+                                                           {:broadcasted? false :reason :session-changed-before-broadcast})
+                                                         (do
+                                                           (set-status-fn (str "Broadcasting payment to Algorand " network "..."))
+                                                           (let [^js send-req (.sendRawTransaction algod signed)]
+                                                             (-> (.do send-req)
+                                                                 (.then (fn [^js res]
+                                                                          (let [tx-id (.-txId res)]
+                                                                            (set-status-fn "")
+                                                                            (post-signals-fn {:act "submit-order"
+                                                                                              :wallet expected-addr
+                                                                                              :txId tx-id
+                                                                                              :recipient recipient
+                                                                                              :phone phone
+                                                                                              :deliveryArea area
+                                                                                              :deliveryAddress address
+                                                                                              :notes notes})
+                                                                            {:broadcasted? true :tx-id tx-id})))))))))))))))))))
             (.catch (fn [^js err]
-                      (set-status-banner!
+                      (set-status-fn
                         (str "Payment was not completed: " (or (when err (.-message err)) "rejected in Pera Wallet"))
-                        true))))))))
+                        true)
+                      {:broadcasted? false :reason :error})))))))
+
+(defn pay-and-submit-order!
+  [total-micro-algo summary-text]
+  (pay-and-submit-order-with-deps! total-micro-algo summary-text {}))
 
 (defn- restore-session!
   []
@@ -473,17 +559,26 @@
             (attach-guest!))
         (if (= "pera" (:provider saved))
           (-> (get-pera-wallet)
-              (.then (fn [^js pw] (.reconnectSession pw)))
-              (.then (fn [^js accounts]
-                       (if (and accounts (pos? (.-length accounts)))
-                         (dispatch-vm! {:op "login"
-                                        :provider "pera"
-                                        :name ""
-                                        :email ""
-                                        :token ""
-                                        :wallet (aget accounts 0)
-                                        :now-ms (js/Date.now)})
-                         (attach-guest!))))
+              (.then (fn [^js pw]
+                       (-> (.reconnectSession pw)
+                           (.then (fn [^js accounts]
+                                    (if (and accounts (pos? (.-length accounts)))
+                                      (let [addr (aget accounts 0)]
+                                        (-> (sign-wallet-challenge! pw addr)
+                                            (.then (fn [{:keys [challenge proof]}]
+                                                     (set-status-banner! "")
+                                                     (dispatch-vm! {:op "login"
+                                                                    :provider "pera"
+                                                                    :name ""
+                                                                    :email ""
+                                                                    :token proof
+                                                                    :challenge challenge
+                                                                    :wallet addr
+                                                                    :now-ms (js/Date.now)}))) 
+                                            (.catch (fn [_]
+                                                      (set-status-banner! "")
+                                                      (attach-guest!)))))
+                                      (attach-guest!)))))))
               (.catch (fn [_] (attach-guest!))))
           (if-not (str/blank? (:token saved))
             (dispatch-vm! {:op "login"

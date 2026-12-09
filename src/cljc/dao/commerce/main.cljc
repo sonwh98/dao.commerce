@@ -115,6 +115,7 @@
         next-tick (volatile! nil)]
     {:boundary boundary
      :driver drv
+     :facts facts
      :router rt
      :step! (fn [now-ms]
               (when (or (nil? @next-tick) (>= now-ms @next-tick))
@@ -306,7 +307,7 @@
 (defn assemble-site
   "Assemble the complete dao.commerce site (store, storefront, admin, effects, chp boundary)
    without binding a socket — ideal for deterministic in-memory tests."
-  [{:keys [store-opts timing clock-fn oauth-verifier chp-auth-fn]
+  [{:keys [store-opts timing clock-fn oauth-verifier wallet-verifier chp-auth-fn]
     :or {store-opts {}
          clock-fn (fn [] #?(:clj (System/currentTimeMillis) :default 1))}}]
   (let [st (store/create-store store-opts)
@@ -334,10 +335,13 @@
                  :timing timing})
         fx (effects/make-effects (cond-> {:shop-driver (:driver shop)
                                           :admin-driver (:driver admin)
+                                          :shop-facts (:facts shop)
+                                          :admin-facts (:facts admin)
                                           :store st
                                           :clock-fn clock-fn
                                           :effect-secret effect-secret}
-                                   oauth-verifier (assoc :oauth-verifier oauth-verifier)))]
+                                   oauth-verifier (assoc :oauth-verifier oauth-verifier)
+                                   wallet-verifier (assoc :wallet-verifier wallet-verifier)))]
     {:store st
      :shop shop
      :admin admin
@@ -424,10 +428,12 @@
 #?(:clj
    (defn start!
      "Start the HTTP server and single-owner stepping loop."
-     [{:keys [port host asset-root store-opts timing chp-auth-fn]
+     [{:keys [port host asset-root store-opts timing oauth-verifier wallet-verifier chp-auth-fn]
        :or {port 3000 host "0.0.0.0" asset-root default-asset-root}}]
      (let [site (assemble-site (cond-> {:store-opts (or store-opts (env->store-opts))
                                         :timing timing}
+                                 oauth-verifier (assoc :oauth-verifier oauth-verifier)
+                                 wallet-verifier (assoc :wallet-verifier wallet-verifier)
                                  chp-auth-fn (assoc :chp-auth-fn chp-auth-fn)))
            max-body (+ 8192 (long (get-in site [:store :render-env :bounds :max-source-bytes]
                                           (:max-source-bytes chp/default-bounds))))
