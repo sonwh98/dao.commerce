@@ -246,7 +246,7 @@
              (cond
                (= role :customer)
                [[:button (merge {:type "button"
-                                 :class (str "nav-btn" (when (= page "orders") " active"))}
+                                 :class (str "nav-btn" (when (or (= page "orders") (= page "order")) " active"))}
                                 (post-action-attrs "" token "nav" "orders"))
                  "Order History"]]
 
@@ -469,19 +469,66 @@
                   [:table
                    [:thead
                     [:tr
-                     [:th "Order"] [:th "Items"] [:th "Delivery"]
-                     [:th "Total"] [:th "Reference"] [:th "Status"]]]
+                     [:th "Order"] [:th "Delivery"] [:th "Total"] [:th "Status"]]]
                    (into [:tbody]
                          (for [o orders]
                            [:tr
-                            [:td [:strong (esc (:id o))]]
-                            [:td (esc (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o))))]
+                            [:td
+                             [:button (merge {:type "button" :class "cart-item-link"}
+                                             (post-action-attrs "" token "order" (:id o)))
+                              [:strong (esc (:id o))]]]
                             (into [:td (esc (:delivery-area o))]
                                   (when-not (str/blank? (:delivery-address o))
                                     [[:br] [:span {:class "price-vnd"} (esc (:delivery-address o))]]))
                             [:td [:strong (esc (streams/format-algo (:total-microalgo o)))]]
-                            [:td {:class "mono"} (esc (streams/short-wallet (:tx-id o)))]
                             [:td [:span {:class (str "status-chip " (esc (:status o)))} (esc (:status o))]]]))]]]))))))
+
+(defn- order-detail-page-hiccup
+  [config snap token {:keys [wallet auth selected]}]
+  (let [logged-in? (not= :guest (user-role-config config wallet auth))
+        order (when logged-in?
+                (some #(when (= (:id %) selected) %) (orders-for-user snap wallet auth)))]
+    [:div {:class "panel"}
+     [:button (merge {:type "button"
+                      :class "btn btn-outline btn-sm"
+                      :style {:margin-bottom "1rem"}}
+                     (post-action-attrs "" token "nav" "orders"))
+      "&larr; Back to Order History"]
+     (if-not order
+       [:p "Order not found."]
+       (let [vnd (long (or (:total-vnd order) 0))]
+         (into [:div
+                [:div {:style {:display "flex" :justify-content "space-between" :align-items "center"
+                               :flex-wrap "wrap" :gap "0.75rem" :margin-bottom "1rem"}}
+                 [:h2 {:style {:margin "0"}} (str "Order " (esc (:id order)))]
+                 [:span {:class (str "status-chip " (esc (:status order)))} (esc (:status order))]]
+                [:p {:style {:color "var(--ink-soft)" :font-size "0.9rem" :margin-top "0"}}
+                 [:strong "Delivery:"] " " (esc (:delivery-area order))
+                 (when-not (str/blank? (:delivery-address order))
+                   (str " · " (esc (:delivery-address order))))]
+                [:div {:class "table-wrap"}
+                 [:table
+                  [:thead
+                   [:tr
+                    [:th "Item"] [:th "Unit"] [:th "Qty"] [:th "Unit Price"] [:th "Subtotal"]]]
+                  (into [:tbody]
+                        (for [item (:items order)]
+                          (let [qty (long (or (:qty item) 0))
+                                unit-price (long (or (:price-microalgo item) 0))
+                                line-total (* qty unit-price)]
+                            [:tr
+                             [:td [:strong (esc (:name item))]]
+                             [:td (esc (:unit item))]
+                             [:td qty]
+                             [:td (esc (streams/format-algo unit-price))]
+                             [:td [:strong (esc (streams/format-algo line-total))]]])))]]]
+               [(into [:div {:style {:display "flex" :justify-content "flex-end" :align-items "baseline"
+                                     :gap "0.75rem" :margin-top "1rem"}}
+                       [:strong "Total"]
+                       [:span {:class "price-algo" :style {:font-size "1.25rem"}}
+                        (esc (streams/format-algo (:total-microalgo order)))]]
+                      (when (pos? vnd)
+                        [[:span {:class "price-vnd"} (str "~" (esc (streams/format-price-vnd vnd)))]]))])))]))
 
 ;; ---------------------------------------------------------------------------
 ;; Shared Admin Views (from stream-folded snapshot only)
@@ -658,6 +705,9 @@
                        "orders" (if (not= role :guest)
                                   [(orders-page-hiccup config snap token model)]
                                   (catalog-page-hiccup mat snap token model))
+                       "order" (if (not= role :guest)
+                                 [(order-detail-page-hiccup config snap token model)]
+                                 (catalog-page-hiccup mat snap token model))
                        "admin-orders" (if (= role :admin)
                                         [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")]
                                         (catalog-page-hiccup mat snap token model))

@@ -488,11 +488,24 @@
                         (boundary-request! shop-boundary {:method :post :path (str "/k/" tok4)
                                                           :body (json/write-str {:act "nav" :arg "orders"})})
                         (step! 90)
-                        (let [orders-frame (peek @sub-resp)]
+                        (let [orders-frame (peek @sub-resp)
+                              tok5 (extract-token orders-frame)]
                           (is (str/includes? orders-frame "Order History"))
                           (is (str/includes? orders-frame "FL-1001"))
-                          (is (str/includes? orders-frame "Highland Country Sourdough"))
-                          (is (not (str/includes? orders-frame ">Login<"))))))))))))
+                          (is (not (str/includes? orders-frame "<th>Reference</th>")))
+                          (is (not (str/includes? orders-frame "<th>Items</th>")))
+                          (is (str/includes? orders-frame "$act='order'; $arg='FL-1001'"))
+                          (is (not (str/includes? orders-frame ">Login<")))
+                          ;; Clicking into the order shows the line items table
+                          (boundary-request! shop-boundary {:method :post :path (str "/k/" tok5)
+                                                            :body (json/write-str {:act "order" :arg "FL-1001"})})
+                          (step! 95)
+                          (let [order-detail (peek @sub-resp)]
+                            (is (str/includes? order-detail "Order FL-1001"))
+                            (is (str/includes? order-detail "&larr; Back to Order History"))
+                            (is (str/includes? order-detail "Highland Country Sourdough"))
+                            (is (str/includes? order-detail "<th>Unit Price</th>"))
+                            (is (str/includes? order-detail "<th>Subtotal</th>"))))))))))))
         (finally
           ((:stop! site)))))))
 

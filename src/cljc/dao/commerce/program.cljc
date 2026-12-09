@@ -121,7 +121,11 @@
                                         (do
                                           (emit "item" wallet auth cart category search arg from "" "" nil)
                                           (lp "item" wallet auth basket-id cart category search arg from)))
-                                      (if (= a "add")
+                                      (if (= a "order")
+                                        (do
+                                          (emit "order" wallet auth cart category search arg item-from "" "" nil)
+                                          (lp "order" wallet auth basket-id cart category search arg item-from))
+                                        (if (= a "add")
                                         (let [c (assoc cart arg (+ 1 (get cart arg 0)))]
                                           (do
                                             (emit page wallet auth c category search selected item-from "success" "Added to your basket."
@@ -284,7 +288,7 @@
                                                                         (lp page w auth basket-id cart category search selected item-from)))
                                                                     (do
                                                                       (emit page wallet auth cart category search selected item-from "" "" nil)
-                                                                      (lp page wallet auth basket-id cart category search selected item-from))))))))))))))))))))))))))))))))
+                                                                      (lp page wallet auth basket-id cart category search selected item-from)))))))))))))))))))))))))))))))))
         (emit "catalog" nil nil {} "" "" nil "catalog" "" "" nil)
         (lp "catalog" nil nil nil {} "" "" nil "catalog")))])
 
