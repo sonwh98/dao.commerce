@@ -29,12 +29,4 @@ status in conversation, add an entry here before continuing, so it survives
 past the current session.
 
 ## Current status
-
-
-**2026-12-06 17:49 +07 (owner instruction):** "cleared routing-status.md. codex,
-agy, glm and qwen code are available for use." `codex`, `agy`, `glm`, and
-`qwen` (Qwen Code) are authorized and available destinations for new dispatches;
-no active quota or outage restrictions are recorded for them.
-
-
 **2026-12-09 02:04 +07 (owner instruction):** "codex resets tomorrow so use codex for all implementation going forward." Use `codex` (e.g., `gpt-6.2-sol` / `gpt-6.2-astra`) as the default implementation destination going forward (quota resets 2026-12-10); continue pairing with cross-family `glm` (`glm-5.4`) and `agy` (`claude-opus-5-5-high` / `gemini-4-carbon`) for independent review and Lead System Architect sign-off.

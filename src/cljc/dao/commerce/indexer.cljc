@@ -14,7 +14,8 @@
             [dao.space.dht :as space-dht]
             [dao.space.index :as index]
             [dao.space.query :as q]
-            [dao.stream :as stream]))
+            [dao.stream :as stream]
+            [dao.stream.memory-log :as memory-log]))
 
 (defn- oldest-cursor
   [h]
@@ -41,7 +42,8 @@
                      (space-dht/store dht-node)
                      (jing-mem/create-content-mem))
         recovery (:recovery local-store)
-        intake (:jing-intake streams)
+        intake (or (:jing-intake streams)
+                   (:dao.stream/handle (memory-log/create! {:dao.stream/type :dao.stream/memory-log})))
         idx-sess (index/session {:mode :resolved
                                  :schema {}
                                  :intake intake

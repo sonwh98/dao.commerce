@@ -63,15 +63,33 @@
     (commerce-flow/step-flow! flow-ctx 1)
     store))
 
+(defn step-store-detailed!
+  "Explicitly step the `dao.stream.flow` runtime over the domain streams on the
+   owner's turn and return the detailed step summary (`:changed?`, `:busy?`,
+   `:budget-exhausted?`, `:steps`, `:diagnostics`, `:faults`, `:manifests`)."
+  ([store now-ms]
+   (commerce-flow/step-flow-detailed! (:flow store) now-ms))
+  ([store now-ms opts]
+   (commerce-flow/step-flow-detailed! (:flow store) now-ms opts)))
+
 (defn step-store!
   "Explicitly step the `dao.stream.flow` runtime over the domain streams on the
    owner's turn. Returns true when the materialized catalog/inventory view changed."
-  [store now-ms]
-  (commerce-flow/step-flow! (:flow store) now-ms))
+  ([store now-ms]
+   (commerce-flow/step-flow! (:flow store) now-ms))
+  ([store now-ms opts]
+   (commerce-flow/step-flow! (:flow store) now-ms opts)))
+
+(defn diagnostics
+  "Return accumulated flow diagnostics and faults recorded on `store`."
+  [store]
+  (commerce-flow/flow-diagnostics (:flow store)))
 
 (defn close!
-  [store]
-  (commerce-flow/close-flow! (:flow store)))
+  ([store]
+   (commerce-flow/close-flow! (:flow store)))
+  ([store opts]
+   (commerce-flow/close-flow! (:flow store) opts)))
 
 (defn manifest-address
   "Latest BLAKE3 `dao.space` manifest address materialized in `dao.jing`."

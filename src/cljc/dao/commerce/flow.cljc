@@ -273,17 +273,94 @@
   []
   (:dao.stream/handle (memory-log/create! {:dao.stream/type :dao.stream/memory-log})))
 
-(defn- drain-egress!
-  "Drain all available values from an egress `{:reader h :cursor cur-atom}`."
-  [{:keys [reader cursor]}]
+(defn- read-only-stream
+  "Wrap a stream handle in a strictly read-only surface (`IDaoStreamDescriptor` +
+   `IDaoStreamReader` only). Prevents callers from bypassing Flow's fenced
+   `:boundary` writers or closing Flow-owned streams directly."
+  [handle]
+  (reify
+    stream/IDaoStreamDescriptor
+    (descriptor [_] (stream/descriptor handle))
+    stream/IDaoStreamReader
+    (cursor [_ anchor] (stream/cursor handle anchor))
+    (next [_ cursor] (stream/next handle cursor))))
+
+(defn- fault-diagnostic?
+  "True when a `dao.stream.flow` or egress diagnostic represents a fault."
+  [d]
+  (boolean
+    (and (map? d)
+         (or (contains? d :dao.stream.flow/producer)
+             (some? (:dao.stream.flow/outcome d))))))
+
+(defn drain-egress!
+  "Drain all available values from an egress descriptor
+   `{:stream sid :retention r :reader h :cursor cur-atom}`.
+   Returns `{:values [...] :diagnostics [...] :faults [...]}`.
+
+   Explicitly dispatches on `:dao.stream/outcome`:
+   - `:dao.stream/ok` -> consume value, advance cursor, continue draining.
+   - `:dao.stream/blocked` / `:dao.stream/end` -> stop cleanly, preserve cursor.
+   - `:dao.stream/gap` -> on `:evicting-snapshot`, adopt `(:dao.stream/cursor r)`
+     and continue draining to catch up to the latest retained snapshot; on
+     complete-retention streams (or missing recovery cursor), surface a fault.
+   - Any other outcome (`:dao.stream/transport-error`, `:dao.stream/refused`,
+     `:dao.stream/closed`, malformed) -> surface as a read fault."
+  [{:keys [stream retention reader cursor]}]
   (loop [cur @cursor
-         acc []]
-    (let [r (stream/next reader cur)]
-      (if (= :dao.stream/ok (:dao.stream/outcome r))
-        (recur (:dao.stream/cursor r) (conj acc (:dao.stream/value r)))
-        (do
-          (reset! cursor cur)
-          acc)))))
+         values []
+         diagnostics []
+         faults []
+         steps 0]
+    (if (>= steps 1024)
+      (do
+        (reset! cursor cur)
+        (let [diag {:dao.stream.flow/stream stream
+                    :dao.stream.flow/outcome :dao.commerce.flow/egress-drain-budget-exhausted
+                    :cursor cur}]
+          {:values values
+           :diagnostics (conj diagnostics diag)
+           :faults (conj faults diag)}))
+      (let [r (stream/next reader cur)
+            outcome (:dao.stream/outcome r)
+            succ (:dao.stream/cursor r)]
+        (case outcome
+          :dao.stream/ok
+          (recur succ (conj values (:dao.stream/value r)) diagnostics faults (inc steps))
+
+          (:dao.stream/blocked :dao.stream/end)
+          (do
+            (reset! cursor cur)
+            {:values values :diagnostics diagnostics :faults faults})
+
+          :dao.stream/gap
+          (if (and (= :evicting-snapshot retention) (some? succ))
+            (recur succ
+                   values
+                   (conj diagnostics {:dao.stream.flow/stream stream
+                                      :dao.stream.flow/reason :evicted
+                                      :dao.stream.flow/pre-gap-cursor cur
+                                      :dao.stream.flow/recovery-cursor succ})
+                   faults
+                   (inc steps))
+            (let [fault {:dao.stream.flow/stream stream
+                         :dao.stream.flow/outcome :dao.stream/gap
+                         :retention retention
+                         :cursor cur
+                         :recovery-cursor succ}]
+              (reset! cursor cur)
+              {:values values
+               :diagnostics (conj diagnostics fault)
+               :faults (conj faults fault)}))
+
+          (let [fault {:dao.stream.flow/stream stream
+                       :dao.stream.flow/outcome (or outcome :dao.stream.flow/malformed-outcome)
+                       :cursor cur
+                       :result r}]
+            (reset! cursor cur)
+            {:values values
+             :diagnostics (conj diagnostics fault)
+             :faults (conj faults fault)}))))))
 
 (defn boot-commerce-flow!
   "Normalize, validate, and boot the `dao.commerce` `dao.stream.flow` graph.
@@ -333,16 +410,22 @@
     (let [rt (:runtime booted)
           boundary (:boundary booted)
           raw-streams (:streams rt)
-          manifest-egress {:reader (get-in boundary [:commerce/manifests :reader])
+          manifest-egress {:stream :commerce/manifests
+                           :retention :complete
+                           :reader (get-in boundary [:commerce/manifests :reader])
                            :cursor (atom (get-in boundary [:commerce/manifests :cursor]))}
-          view-egress {:reader (get-in boundary [:commerce/view-state :reader])
+          view-egress {:stream :commerce/view-state
+                       :retention :evicting-snapshot
+                       :reader (get-in boundary [:commerce/view-state :reader])
                        :cursor (atom (get-in boundary [:commerce/view-state :cursor]))}
-          ;; Readable underlying domain stream handles + fenceable boundary writers
-          domain-streams {:catalog (get-in raw-streams [:commerce/catalog :handle])
-                          :inventory (get-in raw-streams [:commerce/inventory :handle])
-                          :orders (get-in raw-streams [:commerce/orders :handle])
-                          :baskets (get-in raw-streams [:commerce/baskets :handle])
-                          :jing-intake (get-in raw-streams [:commerce/jing-intake :handle])
+          ;; Strictly read-only views of domain ingress history + Flow-minted
+          ;; fenceable `:boundary` writers. Internal streams (`:commerce/jing-intake`,
+          ;; `:commerce/candidates`, etc.) remain private to the Flow runtime.
+          domain-streams {:flow-managed? true
+                          :catalog (read-only-stream (get-in raw-streams [:commerce/catalog :handle]))
+                          :inventory (read-only-stream (get-in raw-streams [:commerce/inventory :handle]))
+                          :orders (read-only-stream (get-in raw-streams [:commerce/orders :handle]))
+                          :baskets (read-only-stream (get-in raw-streams [:commerce/baskets :handle]))
                           :writers {:catalog (get-in boundary [:commerce/catalog :writer])
                                     :inventory (get-in boundary [:commerce/inventory :writer])
                                     :orders (get-in boundary [:commerce/orders :writer])
@@ -368,59 +451,179 @@
        :indexer indexer-handle
        :catalog-view catalog-view-handle
        :dht-node dht-node
-       :jing-store jing-store})))
+       :jing-store jing-store
+       :diagnostics (atom {:last-step nil :history [] :faults []})
+       :close-state (atom {:settled-streams #{}
+                           :egress-closed? false
+                           :storage-closed? false})})))
+
+(defn flow-diagnostics
+  "Return the accumulated diagnostics and fault snapshot for `flow-ctx`."
+  [flow-ctx]
+  @(:diagnostics flow-ctx))
+
+(defn step-flow-detailed!
+  "Advance the `dao.stream.flow` runtime up to `:max-steps` (default 64) turns,
+   drain egress snapshots and manifests with explicit outcome handling, step
+   `dao.space.dht`, and record accumulated diagnostics and faults.
+   Returns `{:changed? bool :busy? bool :budget-exhausted? bool :steps int
+             :diagnostics [...] :faults [...] :manifests [...]}`."
+  ([flow-ctx now-ms]
+   (step-flow-detailed! flow-ctx now-ms {}))
+  ([flow-ctx now-ms {:keys [max-steps] :or {max-steps 64}}]
+   (let [{:keys [runtime manifest-egress view-egress catalog-view dht-node diagnostics]} flow-ctx
+         {:keys [steps busy? step-diags]}
+         (loop [steps 0
+                busy? false
+                acc-diags []]
+           (if (>= steps max-steps)
+             {:steps steps :busy? busy? :step-diags acc-diags}
+             (let [res (flow/step! @runtime)
+                   next-diags (into acc-diags (:diagnostics res))
+                   still-busy? (boolean (:busy? res))]
+               (reset! runtime (:runtime res))
+               (if still-busy?
+                 (recur (inc steps) true next-diags)
+                 {:steps (inc steps) :busy? false :step-diags next-diags}))))
+         budget-exhausted? (boolean (and busy? (>= steps max-steps)))
+         budget-diag (when budget-exhausted?
+                       {:dao.stream.flow/outcome :dao.commerce.flow/step-budget-exhausted
+                        :steps steps
+                        :max-steps max-steps})
+         manifest-drain (drain-egress! manifest-egress)
+         view-drain (drain-egress! view-egress)
+         snaps (:values view-drain)
+         changed? (boolean (seq snaps))
+         all-diags (cond-> (vec (concat step-diags
+                                        (:diagnostics manifest-drain)
+                                        (:diagnostics view-drain)))
+                     budget-diag (conj budget-diag))
+         step-faults (vec (filter fault-diagnostic? step-diags))
+         all-faults (vec (concat step-faults
+                                 (:faults manifest-drain)
+                                 (:faults view-drain)))]
+     (when changed?
+       (reset! (:state catalog-view) (peek snaps)))
+     (when-let [node @dht-node]
+       (let [[node' _events] (space-dht/step node now-ms)]
+         (reset! dht-node node')))
+     (let [summary {:changed? changed?
+                    :busy? busy?
+                    :budget-exhausted? budget-exhausted?
+                    :steps steps
+                    :diagnostics all-diags
+                    :faults all-faults
+                    :manifests (:values manifest-drain)}]
+       (when diagnostics
+         (swap! diagnostics
+                (fn [d]
+                  (-> d
+                      (assoc :last-step summary)
+                      (update :history into all-diags)
+                      (update :faults into all-faults)))))
+       summary))))
 
 (defn step-flow!
   "Advance the `dao.stream.flow` runtime until quiescent (bounded), drain egress
-   snapshots into `:catalog-view` and `:manifests`, and step `dao.space.dht`.
-   Returns true when the materialized catalog view changed."
-  [flow-ctx now-ms]
-  (let [{:keys [runtime manifest-egress view-egress catalog-view dht-node]} flow-ctx]
-    (loop [steps 0]
-      (when (< steps 64)
-        (let [res (flow/step! @runtime)]
-          (reset! runtime (:runtime res))
-          (when (:busy? res)
-            (recur (inc steps))))))
-    (drain-egress! manifest-egress)
-    (let [snaps (drain-egress! view-egress)
-          changed? (boolean (seq snaps))]
-      (when changed?
-        (reset! (:state catalog-view) (peek snaps)))
-      (when-let [node @dht-node]
-        (let [[node' _events] (space-dht/step node now-ms)]
-          (reset! dht-node node')))
-      changed?)))
+   snapshots into `:catalog-view` and `:manifests`, record diagnostics, and step
+   `dao.space.dht`. Returns true when the materialized catalog view changed."
+  ([flow-ctx now-ms]
+   (:changed? (step-flow-detailed! flow-ctx now-ms)))
+  ([flow-ctx now-ms opts]
+   (:changed? (step-flow-detailed! flow-ctx now-ms opts))))
+
+(defn- release-backing-storage!
+  [{:keys [dht-node jing-store close-state]}]
+  (when-not (:storage-closed? @close-state)
+    (if-let [node @dht-node]
+      (space-dht/close! node)
+      (jing/close! jing-store))
+    (swap! close-state assoc :storage-closed? true)))
 
 (defn close-flow!
-  "Signal settlement for all ingress boundary writers, release egress readers,
-   run bounded `dao.stream.flow/close!`, and release `dao.jing` / `dao.space.dht`."
-  [flow-ctx]
-  (let [{:keys [runtime settlement-streams manifest-egress view-egress dht-node jing-store]} flow-ctx
-        rt-val @runtime]
-    (try
-      ;; 1. Signal clean writer settlement for every ingress stream
-      (doseq [[sid s-handle] settlement-streams]
-        (let [identity (get-in rt-val [:streams sid :identity])]
-          (stream/append! s-handle
-                          {:dao.stream.flow/stream sid
-                           :dao.stream/identity identity
-                           :dao.stream.flow/writer-settled? true
-                           :dao.stream.flow/fault nil})))
-      ;; 2. Release egress forwarding readers
-      (stream/close! (:reader manifest-egress))
-      (stream/close! (:reader view-egress))
-      ;; 3. Run bounded flow/close! until settled or bounded limit
-      (loop [cur @runtime
-             tries 0]
-        (let [res (flow/close! cur)]
-          (if (or (= :dao.stream.flow/ok (:dao.stream.flow/outcome res))
-                  (>= tries 8))
-            (do
-              (when (:runtime res) (reset! runtime (:runtime res)))
-              res)
-            (recur (:runtime res) (inc tries)))))
-      (finally
-        (if-let [node @dht-node]
-          (space-dht/close! node)
-          (jing/close! jing-store))))))
+  "Fence ingress boundary writers, signal settlement cleanly (checking every
+   append outcome and never re-appending already accepted signals on retry),
+   optionally release egress readers, run bounded `dao.stream.flow/close!`, and
+   release `dao.jing` / `dao.space.dht` ONLY once `flow/close!` reaches
+   `:dao.stream.flow/ok`.
+
+   If `flow/close!` returns `:dao.stream.flow/pending`, backing storage remains
+   open and intact so the caller can resolve the pending condition (e.g., close
+   an external egress reader) and call `close-flow!` again on the same context."
+  ([flow-ctx]
+   (close-flow! flow-ctx {}))
+  ([flow-ctx {:keys [release-egress-readers? max-tries]
+              :or {release-egress-readers? true
+                   max-tries 8}}]
+   (let [{:keys [runtime settlement-streams manifest-egress view-egress close-state diagnostics]} flow-ctx
+         all-diags (atom [])]
+     (if (:storage-closed? @close-state)
+       {:dao.stream.flow/outcome :dao.stream.flow/ok
+        :diagnostics []
+        :storage-closed? true}
+       (let [;; 1. Fence ingress writers first via flow/close! so no new domain
+             ;;    writes can enter before settlement evidence is recorded.
+             fence-res (flow/close! @runtime)
+             _ (when (:runtime fence-res) (reset! runtime (:runtime fence-res)))
+             _ (swap! all-diags into (:diagnostics fence-res))]
+         (if (= :dao.stream.flow/ok (:dao.stream.flow/outcome fence-res))
+           (do
+             (release-backing-storage! flow-ctx)
+             (assoc fence-res :diagnostics @all-diags :storage-closed? true))
+           (let [rt-val @runtime
+                 ;; 2. Append settlement evidence only for ingress streams not yet settled,
+                 ;;    verifying every append outcome.
+                 settlement-errors
+                 (reduce
+                   (fn [errs [sid s-handle]]
+                     (if (contains? (:settled-streams @close-state) sid)
+                       errs
+                       (let [identity (get-in rt-val [:streams sid :identity])
+                             res (stream/append! s-handle
+                                                 {:dao.stream.flow/stream sid
+                                                  :dao.stream/identity identity
+                                                  :dao.stream.flow/writer-settled? true
+                                                  :dao.stream.flow/fault nil})]
+                         (if (= :dao.stream/ok (:dao.stream/outcome res))
+                           (do
+                             (swap! close-state update :settled-streams conj sid)
+                             errs)
+                           (let [err {:dao.stream.flow/stream sid
+                                      :dao.stream.flow/outcome :dao.commerce.flow/settlement-append-failed
+                                      :result res}]
+                             (swap! all-diags conj err)
+                             (conj errs err))))))
+                   []
+                   settlement-streams)
+                 ;; 3. Release egress readers when requested (idempotent on retry)
+                 _ (when (and release-egress-readers? (not (:egress-closed? @close-state)))
+                     (let [r1 (stream/close! (:reader manifest-egress))
+                           r2 (stream/close! (:reader view-egress))]
+                       (when (and (= :dao.stream/ok (:dao.stream/outcome r1))
+                                  (= :dao.stream/ok (:dao.stream/outcome r2)))
+                         (swap! close-state assoc :egress-closed? true))))
+                 ;; 4. Run bounded flow/close! until :ok or max-tries exhausted
+                 final-res
+                 (loop [cur @runtime
+                        tries 0]
+                   (let [res (flow/close! cur)]
+                     (swap! all-diags into (:diagnostics res))
+                     (when (:runtime res) (reset! runtime (:runtime res)))
+                     (if (or (= :dao.stream.flow/ok (:dao.stream.flow/outcome res))
+                             (>= tries max-tries))
+                       res
+                       (recur (:runtime res) (inc tries)))))
+                 ok? (= :dao.stream.flow/ok (:dao.stream.flow/outcome final-res))]
+             ;; 5. Release Jing / DHT storage ONLY when flow/close! reached :ok
+             (when ok?
+               (release-backing-storage! flow-ctx))
+             (when (and diagnostics (seq @all-diags))
+               (swap! diagnostics
+                      (fn [d]
+                        (-> d
+                            (update :history into @all-diags)
+                            (update :faults into (filter fault-diagnostic? @all-diags))))))
+             (cond-> (assoc final-res
+                            :diagnostics @all-diags
+                            :storage-closed? (:storage-closed? @close-state))
+               (seq settlement-errors) (assoc :settlement-errors settlement-errors)))))))))

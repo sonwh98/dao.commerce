@@ -5,16 +5,20 @@
             [dao.commerce.indexer :as indexer]
             [dao.commerce.main :as main]
             [dao.commerce.store :as store]
+            [dao.commerce.streams :as streams]
             [dao.commerce.view-algebra :as view-algebra]
             [clojure.data.json :as json]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [dao.datom :as datom]
             [dao.space.query :as q]
             [dao.star.driver :as driver]
             [dao.star.lease :as lease]
             [dao.stream :as stream]
             [dao.stream.flow :as flow]
             [dao.stream.http :as http]
+            [dao.stream.literal :as literal]
             [dao.stream.ringbuffer :as ring]
             [yin.vm :as vm]))
 
@@ -717,3 +721,160 @@
       (is (= left right))
       (is (= false (get-in left [:products [100 :available?] :value])))
       (is (= 5 (get-in (view-algebra/project-view-state left 1) [:stock "loaf"]))))))
+
+(deftest view-ringbuffer-gap-recovery-and-egress-fault-test
+  (testing "P1-1: overrunning the 64-slot :commerce/view-state ringbuffer triggers :dao.stream/gap and drain-egress! adopts recovery cursor"
+    (let [st (store/create-store {:mode :mem})
+          flow-ctx (:flow st)
+          st-streams (:streams st)
+          inv-writer (streams/writer-for st-streams :inventory)
+          initial-stock (store/stock-for st "highland-country-sourdough")
+          overrun-count 75]
+      (try
+        ;; Append 75 inventory batches and step the flow runtime directly WITHOUT
+        ;; draining :view-egress, so the 64-slot ringbuffer evicts past the saved cursor.
+        (dotimes [i overrun-count]
+          (let [eid (streams/next-eid! st-streams)
+                t (streams/next-t! st-streams)]
+            (streams/append-tx! inv-writer t
+                                [[eid :inventory/slug "highland-country-sourdough" t datom/default-op]
+                                 [eid :inventory/delta 1 t datom/default-op]
+                                 [eid :inventory/reason (str "overrun-" i) t datom/default-op]])
+            (loop [n 0]
+              (when (< n 16)
+                (let [r (flow/step! @(:runtime flow-ctx))]
+                  (reset! (:runtime flow-ctx) (:runtime r))
+                  (when (:busy? r)
+                    (recur (inc n))))))))
+
+        ;; Now drain via step-store-detailed!: must adopt the gap recovery cursor and
+        ;; advance to the newest retained snapshot instead of freezing forever.
+        (let [res (store/step-store-detailed! st 999)]
+          (is (true? (:changed? res)))
+          (is (empty? (:faults res)))
+          (is (some #(and (= :commerce/view-state (:dao.stream.flow/stream %))
+                          (= :evicted (:dao.stream.flow/reason %)))
+                    (:diagnostics res)))
+          (is (= (+ initial-stock overrun-count)
+                 (store/stock-for st "highland-country-sourdough"))))
+        (finally
+          (store/close! st)))))
+
+  (testing "P1-1: drain-egress! surfaces unexpected gap on complete-retention egress and transport faults loudly"
+    (let [gap-reader (reify
+                       stream/IDaoStreamReader
+                       (cursor [_ _] {:dao.stream/outcome :dao.stream/ok :dao.stream/cursor 0})
+                       (next [_ _] {:dao.stream/outcome :dao.stream/gap :dao.stream/cursor 10}))
+          err-reader (reify
+                       stream/IDaoStreamReader
+                       (cursor [_ _] {:dao.stream/outcome :dao.stream/ok :dao.stream/cursor 0})
+                       (next [_ _] {:dao.stream/outcome :dao.stream/transport-error}))
+          gap-res (commerce-flow/drain-egress! {:stream :commerce/manifests
+                                                :retention :complete
+                                                :reader gap-reader
+                                                :cursor (atom 0)})
+          err-res (commerce-flow/drain-egress! {:stream :commerce/view-state
+                                                :retention :evicting-snapshot
+                                                :reader err-reader
+                                                :cursor (atom 0)})]
+      (is (= 1 (count (:faults gap-res))))
+      (is (= :dao.stream/gap (:dao.stream.flow/outcome (first (:faults gap-res)))))
+      (is (= 1 (count (:faults err-res))))
+      (is (= :dao.stream/transport-error (:dao.stream.flow/outcome (first (:faults err-res))))))))
+
+(deftest resumable-pending-close-preserves-storage-test
+  (testing "P1-2: ::flow/pending keeps Jing storage open, fences ingress writers, avoids duplicate settlement appends, and closes cleanly on retry"
+    (let [st (store/create-store {:mode :mem})
+          flow-ctx (:flow st)
+          settlement-streams (:settlement-streams flow-ctx)]
+      (try
+        ;; 1. Initiate close while keeping egress readers open -> ::flow/pending
+        (let [res1 (store/close! st {:release-egress-readers? false})]
+          (is (= :dao.stream.flow/pending (:dao.stream.flow/outcome res1)))
+          (is (false? (:storage-closed? res1)))
+
+          ;; Backing Jing storage MUST still be open and queryable
+          (let [pub (store/published-db st)
+                slugs (-> (q/q '[:find [?slug ...] :where [_ :product/slug ?slug]]
+                               (q/current pub))
+                          q/collect)]
+            (is (= 7 (count slugs))))
+
+          ;; Ingress writers MUST already be fenced -> writes refused
+          (let [w (streams/writer-for (:streams st) :catalog)
+                app-res (stream/append! w {:dao.space/transaction {:t 999 :datoms []}})]
+            (is (= :dao.stream/closed (:dao.stream/outcome app-res))))
+          (is (thrown-with-msg?
+                clojure.lang.ExceptionInfo #"Failed to append transaction"
+                (store/add-product! st {:name "Post Fence Loaf"
+                                        :price-algo "10.0"})))
+
+          ;; Retry while still holding egress readers -> still pending and NO duplicate settlement records
+          (let [res2 (store/close! st {:release-egress-readers? false})]
+            (is (= :dao.stream.flow/pending (:dao.stream.flow/outcome res2)))
+            (is (false? (:storage-closed? res2)))
+            (doseq [[_sid s-handle] settlement-streams]
+              (let [{:keys [values]} (lease/drain s-handle (lease/oldest-cursor s-handle))]
+                (is (= 1 (count values)))))))
+
+        ;; 2. Now release egress readers and resume close! -> :ok and storage closed cleanly
+        (let [res3 (store/close! st)
+              lifecycle (:lifecycle flow-ctx)
+              {:keys [values]} (lease/drain lifecycle (lease/oldest-cursor lifecycle))]
+          (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome res3)))
+          (is (true? (:storage-closed? res3)))
+          (is (= 10 (count values)))
+          (is (every? #(= :complete (:dao.stream.flow/disposition %)) values)))
+        (finally
+          (store/close! st))))))
+
+(deftest flow-diagnostics-budget-and-boundary-write-confinement-test
+  (testing "P2-2: domain stream handles are strictly read-only, internal :jing-intake is private, and writer-for refuses missing boundary writers"
+    (let [st (store/create-store {:mode :mem})
+          st-streams (:streams st)]
+      (try
+        (is (nil? (:jing-intake st-streams)))
+        (doseq [k [:catalog :inventory :orders :baskets]]
+          (let [h (get st-streams k)]
+            (is (stream/reader? h))
+            (is (not (stream/writer? h)))
+            (is (stream/writer? (streams/writer-for st-streams k)))))
+        (is (thrown-with-msg?
+              clojure.lang.ExceptionInfo #"Missing Flow-minted boundary writer"
+              (streams/writer-for st-streams :unknown)))
+
+        ;; P2-1: budget exhaustion is surfaced in step-store-detailed! and store/diagnostics
+        (let [inv-writer (streams/writer-for st-streams :inventory)
+              eid (streams/next-eid! st-streams)
+              t (streams/next-t! st-streams)]
+          (streams/append-tx! inv-writer t
+                              [[eid :inventory/slug "highland-country-sourdough" t datom/default-op]
+                               [eid :inventory/delta 2 t datom/default-op]
+                               [eid :inventory/reason "budget-probe" t datom/default-op]])
+          (let [capped (store/step-store-detailed! st 100 {:max-steps 1})]
+            (is (true? (:busy? capped)))
+            (is (true? (:budget-exhausted? capped)))
+            (is (some #(= :dao.commerce.flow/step-budget-exhausted (:dao.stream.flow/outcome %))
+                      (:diagnostics capped)))
+            (is (some #(= :dao.commerce.flow/step-budget-exhausted (:dao.stream.flow/outcome %))
+                      (:history (store/diagnostics st)))))
+          (let [finished (store/step-store-detailed! st 101)]
+            (is (false? (:busy? finished)))
+            (is (false? (:budget-exhausted? finished)))
+            (is (= 14 (store/stock-for st "highland-country-sourdough")))))
+        (finally
+          (store/close! st))))))
+
+(deftest documented-edn-topology-conformance-test
+  (testing "P2-3: docs/design/dao.commerce.md executable EDN topology parses with literal/readers and normalizes/validates identically to commerce-topology"
+    (let [doc (slurp "docs/design/dao.commerce.md")
+          [_ edn-str] (re-find #"(?s)```edn\n;; dao\.commerce\.flow/v1-topology\n(.*?)```" doc)]
+      (is (some? edn-str) "Expected executable EDN topology block in docs/design/dao.commerce.md")
+      (let [parsed (edn/read-string {:readers literal/readers} edn-str)
+            norm (flow/normalize parsed)
+            ir (:ir norm)
+            valid (flow/validate-ir ir)
+            code-ir (:ir (flow/normalize commerce-flow/commerce-topology))]
+        (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome norm)))
+        (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome valid)))
+        (is (= code-ir ir))))))

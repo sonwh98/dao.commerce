@@ -211,10 +211,16 @@
    :clock (atom {:next-t 1 :next-eid datom/first-user-id :order-seq 0})})
 
 (defn writer-for
-  "Return the writer handle for domain stream `k` (preferring the fenceable
-   `dao.stream.flow` boundary writer when present)."
+  "Return the writer handle for domain stream `k`.
+   For flow-managed stream maps (`:flow-managed? true` or `:writers` present),
+   strictly requires the Flow-minted fenceable `:boundary` writer and throws if
+   missing—never falling back to a raw writable handle."
   [streams k]
-  (or (get-in streams [:writers k]) (get streams k)))
+  (if (or (:flow-managed? streams) (contains? streams :writers))
+    (or (get-in streams [:writers k])
+        (throw (ex-info "Missing Flow-minted boundary writer for domain stream"
+                        {:stream k :available (keys (:writers streams))})))
+    (get streams k)))
 
 (defn seed-domain-streams!
   "Seed initial schema, catalog products, and initial inventory batches into `streams`."
