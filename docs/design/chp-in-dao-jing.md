@@ -1,20 +1,20 @@
 # Content-Addressed `.chp` Views in `dao.jing` & `dao.stream`
 
-Status: **Revised Design (r2)** — reconciled with Lead System Architect review (`collab/dao-jing/1796806546993-architect-review-chp-in-dao-jing.gpt-6.2-astra.findings.md`) and `dao.commerce` `dao.stream.flow` v1 (`src/cljc/dao/commerce/flow.cljc`, `view_algebra.cljc`, `streams.cljc`, `store.cljc`, `main.cljc`).
+Status: **Revised Design (r3)** — reconciled with Lead System Architect r2 review (`collab/dao-jing/1796808741781-architect-review-chp-in-dao-jing-r2.gpt-6.2-astra.findings.md`) and `dao.commerce` `dao.stream.flow` v1 (`src/cljc/dao/commerce/flow.cljc`, `view_algebra.cljc`, `streams.cljc`, `store.cljc`, `main.cljc`).
 
 ## 1. Motivation & Core Principle
 
-Today, `dao.commerce` compiles Hiccup views (`src/cljc/dao/commerce/view.cljc`) into JVM bytecode at startup, so Hiccup edits require restarting the server or manually reloading namespaces in a REPL.
+Today, `dao.commerce` compiles Hiccup views (`src/cljc/dao/commerce/view.cljc`) into JVM bytecode at startup, so Hiccup edits require restarting the server or reloading namespaces in a REPL.
 
 This design decouples **view authoring** from **view execution** while preserving `datom.world`'s axioms:
 
 1. **Disk is an authoring surface only.** Humans and AI agents edit `.chp` files under a single canonical authoring root: `resources/views/*.chp`.
-2. **`dao.jing` + `dao.stream` are the sole runtime source of truth.** The running server never reads `.chp` files from disk during request handling (`shop-begin`) or SSE projection (`shop-project`). It only renders pre-verified, pre-compiled templates activated by the owner from `dao.jing` segments and `:commerce/views` bindings.
-3. **Owner-mediated publication & explicit activation.** Every `.chp` revision is published through the running owner's single publication protocol, materialized in `dao.jing` by content address, bound via the Flow-minted fenced `:commerce/views` writer, and activated into an immutable prepared render environment only after verification and compilation succeed.
+2. **`dao.jing` + `dao.stream` are the sole runtime source of truth.** The running server never reads `.chp` files from disk during `shop-begin` or `shop-project`. It only renders pre-verified, pre-compiled templates activated by the owner from `dao.jing` segments and `:commerce/views` bindings.
+3. **Serialized owner publication & explicit activation.** Every `.chp` revision is published through one concrete authenticated owner endpoint (`POST /admin/chp/publish`), linearized per view, materialized in `dao.jing` before binding, acknowledged only when a verified manifest covers the binding transaction, and activated into an immutable prepared render environment only when the verified manifest and projected snapshot agree.
 
 ---
 
-## 2. Architecture & Publication Lifecycle
+## 2. Architecture, Concrete Wiring & Linearization
 
 ```text
   [Human / AI Agent]
@@ -22,239 +22,245 @@ This design decouples **view authoring** from **view execution** while preservin
          ▼
   resources/views/orders.chp   (canonical authoring root on disk)
          │
-         │  bb chp:sync / dev watcher (thin host adapter)
-         │  submits authenticated publication command to running owner:
-         │  {:op :publish-view :name "orders" :source ... :expected-address ...}
+         │  bb chp:sync (thin host adapter)
+         │  1. GET  /admin/chp/status  -> {:views {"orders" {:rev-t 41 :address ...}}}
+         │  2. POST /admin/chp/publish (authenticated, with :request-id + :expected-rev)
          ▼
-  ┌──────────────────────────────────────────────────────────────────────┐
-  │  Running dao.commerce Owner (single serialized authority)            │
-  │                                                                      │
-  │  1. Authorize publisher & check :expected-address (CAS on active)    │
-  │  2. Compare canonical content blob against active revision           │
-  │     -> :unchanged if identical; :stale-parent if CAS fails           │
-  │  3. Validate, compile, & smoke-check against view contract           │
-  │  4. Materialize immutable content blob into dao.jing (get addr)      │
-  │  5. Append atomic :view/* tx via fenced :commerce/views writer       │
-  │  6. Step Flow:                                                       │
-  │       :commerce/views ─► :commerce/tx-router ─► :commerce/tx-log     │
-  │         ├─► :commerce/space-indexer ─► :commerce/jing-materializer   │
-  │         │     (durable ack at verified HEAD)                         │
-  │         └─► :commerce/view-bindings ─► :commerce/view-fragments      │
-  │               ─► :commerce/view-compose (⊕) ─► :commerce/view-state  │
-  │  7. Explicit Activation Step (on owner turn):                        │
-  │       verify segment + populate owner's bounded [abi, addr] cache    │
-  │       -> publish immutable prepared render env to begin & project    │
-  │                                                                      │
-  │  shop-begin / shop-project (PURE: zero disk I/O, zero compilation)   │
-  │       pre-filtered context + prepared render env ─► ikota ─► HTML    │
-  └──────────────────────────────────────────────────────────────────────┘
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  HTTP Edge -> Owner-Stepped Publication Queue (caller-stepped boundary) │
+  │                                                                         │
+  │  Owner Turn (serialized per view — at most 1 pending pub per view):     │
+  │  1. Verify publisher credentials (owner-verified admin identity)        │
+  │  2. Check :request-id receipt in dao.space -> replay original receipt   │
+  │  3. Check :expected-rev against current active :view/rev-t (CAS on t)   │
+  │     -> :stale-parent if mismatch; :busy if view has pending pub         │
+  │  4. Pure hash comparison via dao.jing/segment-key against active addr   │
+  │     -> :unchanged if identical (no write, no tx)                        │
+  │  5. Parse, compile, ABI-check (actions + context schema), & validate    │
+  │  6. Effectful write: dao.jing/materialize! content blob -> addr         │
+  │  7. Append atomic :view/* + :view.pub/* tx via fenced :commerce/views   │
+  │     writer at owner-allocated tx-t; record pending-pub for view         │
+  │  8. Step Flow:                                                          │
+  │       :commerce/views ─► :commerce/tx-router ─► :commerce/tx-log        │
+  │         ├─► :commerce/space-indexer ─► :commerce/jing-materializer      │
+  │         │     (verified manifest covers tx-t -> ack :committed)         │
+  │         └─► :commerce/view-bindings ─► :commerce/view-fragments         │
+  │               ─► :commerce/view-compose (⊕) ─► :commerce/view-state     │
+  │  9. Explicit Activation Step (on owner turn):                           │
+  │       when verified manifest >= tx-t AND projected (:views snap)        │
+  │       matches {:address addr :rev-t tx-t}, verify/compile into owner's  │
+  │       bounded [execution-abi addr] cache -> swap immutable render-env   │
+  │       -> complete correlated HTTP reply and clear pending-pub           │
+  │                                                                         │
+  │  shop-begin / shop-project (PURE: zero disk I/O, zero compilation)      │
+  │       pre-filtered context + prepared render-env ─► allowlist ─► ikota  │
+  └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Activation & Durability Boundaries
+### 2.1 Publication Linearization & Durability Semantics
 
-- **Content persistence**: The `.chp` blob is materialized into `dao.jing` *before* any `:view/address` datom is appended to `:commerce/views`. An orphan blob (if a crash occurs before binding) is harmless and retry-safe.
-- **Durable acknowledgement**: A publication is durably acknowledged once `:commerce/jing-materializer` verifies the index candidate (`dao.space.index/verify-candidate`) and advances `HEAD`.
-- **Render activation**: A revision becomes renderable only at the owner's explicit activation step after (a) the segment is locally verified in `dao.jing`, (b) compilation and validation succeed under the current execution ABI, and (c) the owner swaps the immutable prepared render environment handed to `shop-begin` and `shop-project`.
+Because `:commerce/jing-materializer` and `:commerce/view-compose` consume `:commerce/tx-log` independently, the owner enforces strict per-view linearization:
+
+- **Pending publication table**: The owner tracks `{view-name {:eid ... :expected-rev ... :request-id ... :new-addr ... :tx-t ...}}`. While a view has an unsettled pending publication, competing commands for that same view are queued (or rejected with `:busy`) until settlement.
+- **Verification vs. durability**:
+  - In **`:mem` mode**, settlement means `dao.space.index/verify-candidate` has verified the manifest containing `tx-t` in `dao.jing.mem` (**verified in-memory commit**, not restart-durable).
+  - In **`:dht` mode**, settlement means `verify-candidate` has verified the manifest containing `tx-t` in `dao.jing.file` / `dao.space.dht` and promoted `HEAD` on disk (**durable commit**).
+- **Synchronized activation**: Even if `:commerce/view-compose` projects `{:address B :rev-t t2}` before `:commerce/jing-materializer` verifies `t2`, the owner does **not** activate `B` into `render-env` until a verified manifest covering `t2` has been drained from `:commerce/manifests`.
+- **Shutdown with pending replies**: During `stop!` / `close-flow!`, the owner fences `:commerce/views`, completes any unsettled HTTP publication replies with `503 Service Unavailable` (`{:status :failed :reason :shutting-down}`), and settles all 5 ingress streams cleanly.
 
 ---
 
-## 3. Data Model & Version Control Semantics
+## 3. Data Model, Idempotency & Query Contracts
 
-### 3.1 Separating Content Identity from Revision Lineage
+### 3.1 Immutable Content Blobs in `dao.jing`
 
-Content identity and binding history are deliberately separate:
-
-1. **Immutable content blob in `dao.jing`** (analogous to a Git blob — **no `:chp/parent` inside the blob**):
-   ```edn
-   {:chp/version    1
-    :chp/media-type "application/vnd.dao.chp+edn"
-    :chp/source     "(fn [{:keys [orders token helpers]}] ...)"}
-   ```
-   - Its content address is the BLAKE3 address returned by `dao.jing/materialize!` (`:segment/blake3-...`).
-   - Because `:chp/parent` is **not** inside the blob, identical source + media-type always maps to the exact same `:segment/blake3-...` address across restarts, rollbacks, and peers.
-   - Change detection compares the candidate blob's canonical content address (or `[:chp/version :chp/media-type :chp/source]`) against the currently active `:view/address` *before* appending anything.
-
-2. **Binding & lineage datoms in `dao.space`** (analogous to Git refs/commits — stored on `:commerce/views`):
-
-| Attribute | Value Type / Constraint | Purpose |
-| --- | --- | --- |
-| `:view/name` | string (`:db.unique/identity`) | Logical view identifier (`"orders"`, `"order-detail"`, etc.). |
-| `:view/address` | `:segment/blake3-...` keyword | Content address of the active `.chp` blob in `dao.jing`. |
-| `:view/parent` | `:segment/blake3-...` or `nil` | Previous active `:view/address` replaced by this publication. |
-| `:view/updated-ms` | integer | Logical/wall timestamp of the publication. |
-
-Replacing `"orders"` appends one atomic transaction using the actual reserved retract marker `(:db/retract datom/reserved)` (not a bare keyword):
+Content identity is strictly separated from revision lineage (**no `:chp/parent` inside the blob**):
 
 ```edn
-;; Let retract-op = (:db/retract datom/reserved), assert-op = datom/default-op
-{:dao.space/transaction
- {:t 42
-  :datoms [[201 :view/address    :segment/blake3-old 42 retract-op]
-           [201 :view/address    :segment/blake3-new 42 assert-op]
-           [201 :view/parent     :segment/blake3-old 42 assert-op]
-           [201 :view/updated-ms 1796800000000       42 assert-op]]}}
+{:chp/version    1
+ :chp/media-type "application/vnd.dao.chp+edn"
+ :chp/source     "[...]"}
 ```
 
-### 3.2 Distinct Query Contracts (Current, History, Ancestry)
+- Pure equality check: compute candidate address with `dao.jing/segment-key` (pure, zero I/O) and compare against the active `:view/address`.
+- Effectful persistence: only on change, write via `dao.jing/materialize!` on the owner's turn and assert the returned `:segment/blake3-...` address.
+- Returning to identical source + media-type under the same version always reproduces the exact same `:segment/blake3-...` address across restarts and rollbacks.
 
-Because a rollback is a **new publication** asserting an earlier `:view/address`, three distinct queries answer three different questions:
+### 3.2 Binding Entities & Immutable Publication Occurrence Entities
 
-1. **Current binding** (over `dao.space.query/current`):
+To keep cardinality exact, avoid stale un-retracted metadata, support idempotent `:request-id` retries across restarts, and preserve root publications cleanly in ancestry queries, each publication updates two entity roles in **one atomic transaction** at owner-allocated `t`:
+
+1. **Mutable active binding entity (`view-eid`)** — cardinality-one current pointer:
+   - `:view/name` (`:db.unique/identity`, string, e.g. `"orders"`)
+   - `:view/address` (`:segment/blake3-...`)
+   - `:view/rev-t` (integer `t` of the active publication occurrence)
+   - On replacement, both prior `:view/address` and prior `:view/rev-t` are retracted with `(:db/retract datom/reserved)` and their new values asserted with `datom/default-op`. On deletion, `:view/address` and `:view/rev-t` are retracted without replacement.
+
+2. **Immutable publication occurrence entity (`pub-eid`)** — append-only, never retracted:
+   - `:view.pub/request-id` (`:db.unique/identity`, string — idempotent retry receipt key)
+   - `:view.pub/view-name` (string)
+   - `:view.pub/op` (`:publish` or `:delete`)
+   - `:view.pub/address` (`:segment/blake3-...`, or `:view/none` on `:delete`)
+   - `:view.pub/rev-t` (integer `t` of this publication)
+   - `:view.pub/parent-rev` (integer: `0` for root publication, else previous `:view/rev-t`)
+   - `:view.pub/parent-addr` (`:view/none` for root publication, else previous `:view/address`)
+   - `:view.pub/updated-ms` (integer timestamp)
+
+Example atomic replacement transaction (`retract-op = (:db/retract datom/reserved)`, `assert-op = datom/default-op`):
+
+```edn
+{:dao.space/transaction
+ {:t 42
+  :datoms [[201 :view/address        :segment/blake3-old 42 retract-op]
+           [201 :view/rev-t          41                  42 retract-op]
+           [201 :view/address        :segment/blake3-new 42 assert-op]
+           [201 :view/rev-t          42                  42 assert-op]
+           [502 :view.pub/request-id "req-8f2a..."       42 assert-op]
+           [502 :view.pub/view-name  "orders"            42 assert-op]
+           [502 :view.pub/op         :publish            42 assert-op]
+           [502 :view.pub/address    :segment/blake3-new 42 assert-op]
+           [502 :view.pub/rev-t      42                  42 assert-op]
+           [502 :view.pub/parent-rev 41                  42 assert-op]
+           [502 :view.pub/parent-addr :segment/blake3-old 42 assert-op]
+           [502 :view.pub/updated-ms 1796800000000       42 assert-op]]}}
+```
+
+### 3.3 Retry & Rollback Semantics (Solving Lost Replies & ABA)
+
+- **Lost reply retry**: If `A(rev=1) → B(rev=2)` commits with `:request-id "r1"` and the HTTP reply is lost, retrying `"r1"` hits `[?p :view.pub/request-id "r1"]` in `dao.space` (even after a restart!) and returns the original `:committed` receipt `{:address B :rev-t 2}` without writing a new transaction.
+- **ABA rollback protection**: If `A(rev=1) → B(rev=2) → A(rev=3)` occurs, a delayed stale command with `:expected-rev 1` (and a different `:request-id`) sees `current-rev = 3 != 1` and fails cleanly with `:stale-parent`—it cannot republish `B`.
+- **Genuine new publication of earlier bytes**: A fresh command with a new `:request-id` and `:expected-rev 3` proposing the bytes of `B` succeeds as `rev=4`, reusing the existing `:segment/blake3-B` blob in `dao.jing`.
+
+### 3.4 Distinct Query Contracts
+
+All three queries operate cleanly over `dao.space.query/current` because publication occurrences are immutable entities:
+
+1. **Current active binding**:
    ```edn
-   [:find ?addr :in $ ?name :where [?e :view/name ?name] [?e :view/address ?addr]]
-   ```
-2. **Publication history** (over the full datom relation, not `current`, ordered by `?t`):
-   ```edn
-   [:find ?t ?addr ?op
+   [:find ?addr ?rev
     :in $ ?name
     :where [?e :view/name ?name]
-           [?e :view/address ?addr ?t ?op]]
+           [?e :view/address ?addr]
+           [?e :view/rev-t ?rev]]
    ```
-3. **Previous-binding ancestry** (walking `:view/parent` assertions over the full datom relation):
+2. **Publication history** (explicitly sorted in host code by `?rev` ascending):
    ```edn
-   [:find ?t ?addr ?parent
+   [:find ?rev ?op ?addr ?ts ?req
     :in $ ?name
-    :where [?e :view/name ?name]
-           [?e :view/address ?addr ?t 0]
-           [?e :view/parent ?parent ?t 0]]
+    :where [?p :view.pub/view-name ?name]
+           [?p :view.pub/rev-t ?rev]
+           [?p :view.pub/op ?op]
+           [?p :view.pub/address ?addr]
+           [?p :view.pub/updated-ms ?ts]
+           [?p :view.pub/request-id ?req]]
+   ```
+3. **Revision ancestry** (includes root publications where `?parent-rev = 0` and `?parent-addr = :view/none`, sorted by `?rev`):
+   ```edn
+   [:find ?rev ?addr ?parent-rev ?parent-addr
+    :in $ ?name
+    :where [?p :view.pub/view-name ?name]
+           [?p :view.pub/rev-t ?rev]
+           [?p :view.pub/address ?addr]
+           [?p :view.pub/parent-rev ?parent-rev]
+           [?p :view.pub/parent-addr ?parent-addr]]
    ```
 
-Historical rendering requires retaining all referenced `.chp` segments in `dao.jing` (no GC of historical segments).
+Historical rendering requires retaining all referenced `.chp` blobs in `dao.jing` (no GC of historical segments).
 
 ---
 
-## 4. Owner-Mediated Sync & Concurrency Control
+## 4. `dao.stream.flow`, Algebraic Merge & Migration
 
-A standalone `bb` CLI process cannot acquire a running server's in-memory Flow `:boundary` writer in `:mem` mode, and in `:dht` mode `dao.space.store/open` holds an exclusive directory `lock`.
+### 4.1 Fifth Ingress Stream & Algebraic Folding
 
-Therefore, `bb chp:sync` and any optional dev file watcher are **thin host adapters**:
+Extend `commerce-topology` (both `src/cljc/dao/commerce/flow.cljc` and `docs/design/dao.commerce.md`) with `:commerce/views` (`:dao.stream/memory-log`, `:dao.stream.flow/boundary :ingress`), its Flow-minted fenceable `:boundary` writer, `:boundary-writers` settlement log, read-only inspection adapter, and `:commerce/view-bindings` peer interpreter (`:commerce/tx-log -> :commerce/view-bindings -> :commerce/view-fragments`).
 
-- They read `resources/views/*.chp` and submit an authenticated publication command to the running owner (e.g., an authenticated local/admin command endpoint or queued owner ingress):
-  ```edn
-  {:op               :publish-view
-   :name             "orders"
-   :media-type       "application/vnd.dao.chp+edn"
-   :source           "..."
-   :expected-address :segment/blake3-... ;; nil for initial creation, or :any only in explicit force mode
-   :publisher        {:principal "..." :auth ...}}
-  ```
-- **Serialized owner turn**: The owner processes queued publication commands on its own stepping turn, checking authorization, verifying `:expected-address` (CAS), allocating `t`/`eid`, materializing the blob, appending via the fenced `:commerce/views` writer, and returning one of:
-  - `:committed` (with `{:address :t :manifest-address}`)
-  - `:unchanged` (source matches active `:view/address`)
-  - `:stale-parent` (another publisher advanced `:view/address` first)
-  - `:failed` (unauthorized, parse/compile/contract error, or writer fenced on shutdown)
-- Watch callbacks only enqueue commands; they never mutate stores or hold writers.
+In `src/cljc/dao/commerce/view_algebra.cljc`:
+- Fold `:view/name`, `:view/address`, `:view/rev-t` via `datoms->lww-entries` keyed by `[eid field]`.
+- In `project-view-state`, `materialize-entities` applies an explicit **completeness filter**: emit a view entry in `(:views snap)` **only** when the entity has **both** a non-retracted `:name` and a non-retracted `:address` (a deleted view whose `:view/address` was retracted never leaks a name-only entry).
+
+### 4.2 Packaged Manifest & Idempotent Legacy Migration
+
+Do **not** glob the filesystem at runtime for defaults. Instead, ship an explicit static manifest (`dao.commerce.chp/pilot-defaults-manifest`):
+
+```clojure
+(def pilot-defaults-manifest
+  {:version 1
+   :views [{:name "orders"       :resource "views/orders.chp"}
+           {:name "order-detail" :resource "views/order-detail.chp"}]})
+```
+
+On startup (`store/create-store`):
+1. Route `"view"` and `"view.pub"` explicitly to `:views` in `streams/datom->stream-key` (never falling through to `:catalog`).
+2. Restore all recovered datoms and clocks first (`restore-domain-streams!`), or run `seed-domain-streams!` on an empty store.
+3. Run idempotent migration `v1` by inspecting **publication history** (`:view.pub/view-name`), not just current bindings:
+   - If a manifest view has **never** appeared in `:view.pub/view-name` history -> materialize its bundled blob into `dao.jing` and stage its initial binding + `:view.pub/*` occurrence.
+   - If it has appeared and has a live binding -> leave customized binding untouched.
+   - If it has appeared and was explicitly deleted (`:view.pub/op :delete`) -> leave deleted (never resurrect).
+4. Verify all required blobs exist in `dao.jing`, then append all missing default bindings plus `[:schema/views-migration-version 1]` in **one atomic transaction** using fresh owner-allocated `t` and `eid` (never resetting the clock).
 
 ---
 
-## 5. `dao.stream.flow` & Algebraic View Integration
+## 5. Execution Engine, Security & Deterministic Failure Isolation
 
-### 5.1 Fifth Ingress Stream & Full Topology Touchpoints
+### 5.1 Phase 1 Execution Engine: Bounded Data/EDN Template Interpreter (No JVM `eval`)
 
-Extending `commerce-topology` (both the executable data structure in `src/cljc/dao/commerce/flow.cljc` and the documented EDN block in `docs/design/dao.commerce.md`) adds:
+To guarantee sandboxing, step budgets, and deterministic recovery regardless of where a blob came from, **Phase 1 stored `.chp` templates do not use JVM `eval`**. Instead, `.chp` files are pure EDN template expressions evaluated by a small, bounded, cross-platform interpreter (`dao.commerce.chp/eval-template`) supporting:
 
-- **Stream**: `:commerce/views` (`:dao.stream/memory-log`, `:dao.stream.flow/boundary :ingress`), with its own Flow-minted fenceable `:boundary` writer, `:boundary-writers` settlement log, and read-only inspection adapter.
-- **Router fan-in**: `:commerce/tx-router` fans in all 5 ingress ports (`:catalog`, `:inventory`, `:orders`, `:baskets`, `:views`) onto `:commerce/tx-log`.
-- **Peer view interpreter**: `:commerce/view-bindings` (`tx-log -> :commerce/view-bindings -> :commerce/view-fragments`) folds `:views` transactions.
-- **Teardown**: `close-flow!` fences and settles all 5 ingress streams (testing close-during-publication and resumable `::flow/pending`).
+- Literal Hiccup vectors (`[:div {:class "panel"} ...]`), strings, numbers, keywords, booleans.
+- Control & binding forms: `[:chp/if test then else]`, `[:chp/when test body...]`, `[:chp/for [item coll] body]`, `[:chp/let [k expr ...] body]`, `[:chp/get path...]`, `[:chp/call :helper-id arg...]`.
+- Typed host action directive: `[:chp/action {:act :order :arg expr :class "..."} label-hiccup]` and `[:chp/route {:to :orders :class "..."} label-hiccup]`.
+- Strict budgets enforced on every invocation: `max-source-bytes` (64 KB), `max-ast-nodes` (4,096), `max-eval-steps` (10,000), and `max-output-bytes` (256 KB).
 
-### 5.2 Algebraic Folding (`dao.commerce.view-algebra`)
+### 5.2 Confidentiality, Action/Route Authority & Output Validation (Phase 1)
 
-To preserve associativity, commutativity, idempotence, and correct replacement semantics:
+1. **Owner-verified principal**: Derive user role and customer keys strictly from owner-verified credentials (verified Google/Facebook OAuth session or verified Pera wallet), never trusting unverified request fields.
+2. **Pre-filtered per-view context**:
+   - `"orders"` receives only `{:logged-in? bool :identity-label str :orders [...]}` where `:orders` is pre-filtered via `(orders-for-user snap wallet auth)` and contains only customer-safe fields. It **never** receives raw `snap`, other users' orders, `:config`, or `:token`.
+   - `"order-detail"` receives only `{:logged-in? bool :order {... or nil}}` for that authenticated user's selected order.
+3. **No raw tokens or arbitrary external URLs**:
+   - `.chp` templates never see the session `:token` and cannot emit raw `data-on:click` JS strings. The host lowers `[:chp/action {:act ... :arg ...}]` into Datastar attributes using the session's active token only after verifying `:act` is in the installed program's allowlisted action vocabulary.
+   - Phase 1 output validation enforces a strict allowlist of HTML tags, attributes, and local-only relative asset paths (`/images/...`). External `http://` / `https://` / `javascript:` URLs, `<script>`, `<iframe>`, and inline `on*` event handlers are rejected at both publication and render time—preventing outbound exfiltration of customer data.
 
-- `:commerce/view-bindings` is a pure stateless interpreter using `view-algebra/datoms->lww-entries` with:
+### 5.3 Prepared Render Environment, Execution ABI & Deterministic Errors
+
+- **Owner-scoped bounded cache**: Each `assemble-site` instance owns its own bounded LRU cache keyed by `[execution-abi segment-address]`, where:
   ```clojure
-  (def ^:private view-attr->field
-    {:view/name       :name
-     :view/address    :address
-     :view/parent     :parent
-     :view/updated-ms :updated-ms})
+  {:engine-version       1
+   :helper-table-version 1
+   :renderer-version     1
+   :action-schema-version 1
+   :program-actions      #{:nav :order :login-modal}
+   :view-schemas         {"orders" 1 "order-detail" 1}}
   ```
-- `datoms->lww-entries` already collapses same-`t` retract+assert pairs inside one atomic transaction into a replacement (`:assert` of the new value) while preserving `:retract` precedence across distinct transactions at tied `:t`.
-- Entries are keyed by `[eid field]` (not by view name), so an update transaction carrying only `[eid :view/address ...]` without repeating `:view/name` folds cleanly regardless of fragment arrival order.
-- During `project-view-state`, `materialize-entities` groups non-retracted fields by `eid` and joins into `{view-name {:eid ... :name ... :address ... :parent ... :updated-ms ...}}`. True deletion (retracting `:view/address` without a paired assert) cleanly removes the active binding.
+- **ABI & program compatibility**: At both publication and startup recovery, every template's emitted `:chp/action` keys and referenced top-level context keys are validated against `execution-abi` (tied to the installed `shop-program` / `admin-program`). Incompatible templates are rejected at publish and mapped to the deterministic error projection on recovery.
+- **Deterministic failure isolation (no `:last-good` drift)**: If any stage fails—segment missing/corrupt, compile/ABI failure, invocation error/budget exhaustion, or output-allowlist violation—the owner emits a diagnostic event on a diagnostics stream and renders **one fixed, pure error projection** for that view (`view-error-hiccup view-name`). A warm owner and a freshly restarted owner with the same `(data-manifest, view-manifest, session-model, authorized-context, token, execution-abi, effective-revision)` always render **identical HTML**.
+- **Idle SSE visibility**: Newly activated revisions take effect on the **next ordinary projection** (next user interaction or new `begin`), never consuming an input token or stepping a parked `shop-program` / `admin-program` continuation.
 
 ---
 
-## 6. Bootstrap & Legacy Durable Store Migration
-
-In `src/cljc/dao/commerce/store.cljc`, startup currently chooses either whole-store recovery (`restore-domain-streams!`) or whole-domain seeding (`seed-domain-streams!`). Legacy durable `:dht` directories (such as an existing `target/dao-commerce-dht`) have products and orders but no `:view/*` datoms.
-
-Startup recovery therefore follows a two-step contract:
-
-1. **Explicit recovery routing**: Update `streams/datom->stream-key` to route `"view"` explicitly to `:views` (never falling through to `:catalog`). Restore all existing datoms and the stream clock (`next-t`, `next-eid`, `order-seq`) first.
-2. **Idempotent, versioned view migration**: After recovery (or fresh domain seeding), check an explicit migration marker (e.g., `:schema/views-migration-version`) rather than checking "whether any `:view/address` currently exists":
-   - If the store has not yet applied migration `v1`, materialize the bundled default `.chp` blobs from `resources/views/*.chp` (or portable bundled payloads) into `dao.jing` and append their initial `:view/*` bindings + migration marker using fresh owner-allocated `t` and `eid` (never resetting the clock).
-   - If migration `v1` is already recorded, do nothing—preserving both operator customizations and intentional view removals.
-
----
-
-## 7. Prepared Render Environment, Caching & Replay ABI
-
-### 7.1 Zero I/O on Render
-
-`shop-begin` and `shop-project` must remain pure projections:
-
-- **Owner-scoped bounded cache**: Each `assemble-site` instance owns its own bounded compilation cache (LRU, e.g. 64 entries) — no namespace-global atoms.
-- **ABI-scoped cache keys**: Cache entries are keyed by `[execution-abi segment-address]`, where `execution-abi` identifies the template engine version, compiler version, helper table version, and `ikota` renderer version.
-- **Explicit preparation step**: On the owner's stepping turn (`step!`), whenever `(:views snap)` changes, the owner verifies and compiles any newly referenced `segment-address` into its bounded cache and constructs an immutable `render-env` map (`{:abi ... :views {name {:address ... :fn ...}}}`).
-- **Deterministic failure behavior**: If compilation or verification fails, the owner does **not** mutate an ad-hoc `:last-good` map during projection. Instead, it emits a diagnostic event on a diagnostics stream and either keeps the previously activated immutable `render-env` (if one exists) or binds that view name to one deterministic, pure error projection function. Two owners with identical facts and ABI always produce identical HTML.
-
-### 7.2 Deterministic Replay Inputs
-
-HTML output is a pure function of:
-`(data-manifest, view-manifest, session-model, authorized-context, execution-abi)`
-— not `(data-manifest, view-manifest)` alone.
-
-### 7.3 Live Visibility Semantics (Idle SSE Subscriptions)
-
-- **Phase 1 default**: Newly activated `.chp` revisions take effect on the **next ordinary projection** (next user interaction or new `begin`). Publication never consumes an active session's input token or advances a parked `shop-program` / `admin-program` continuation.
-- **Optional Phase 2+ enhancement**: If open, idle SSE tabs should refresh immediately on publish, add an explicit `release-activated` reprojection trigger on the driver that re-runs `project-fn` with the session's current model and preserves its existing action token.
-
----
-
-## 8. Security, Confidentiality & Execution Sandboxing
-
-A BLAKE3 content hash and VM step budget verify integrity and termination, **not** publisher authority, tenant confidentiality, or browser-output safety.
-
-1. **Publisher authorization**: Every `:publish-view` command is authenticated and authorized against the store's admin policy (`DAO_COMMERCE_ADMIN_WALLETS` / `DAO_COMMERCE_ADMIN_EMAILS` or local-dev owner token) before any validation or write.
-2. **Pre-filtered per-view context**: `dao.commerce.view` filters and shapes data *before* invoking a `.chp` template. For example:
-   - `"orders"` receives only `{:orders (orders-for-user snap wallet auth) :identity-label ... :logged-in? ... :token ...}` — **never** raw `snap`, other customers' orders, or `:config` secrets.
-   - `"order-detail"` receives only the single authorized order matching `selected` for that user (or `nil`).
-3. **Allowlisted helpers & output safety**:
-   - Templates receive serializable data values and a closed, versioned table of pure helpers (`:esc`, `:format-algo`, `:format-vnd`, `:short-wallet`, `:post-action`).
-   - Output Hiccup is validated against an allowlist of safe tags, attributes, URL schemes (`/` / `http:` / `https:`), and permitted Datastar action patterns before `ikota/hiccup->html-str` renders it—preventing arbitrary `<script>`, `javascript:` URLs, or forged Datastar expressions.
-   - Enforce explicit bounds on source size, compile size, output HTML size, and execution steps (`:yin/budget`).
-4. **Execution engine boundary**:
-   - **Trusted local development (Phase 1 pilot)**: If JVM `eval` is used during local prototyping, it must be strictly gated behind an explicit local-dev flag and never enabled for remote/DHT templates.
-   - **Production & remote templates (Phase 2+)**: Require a bounded, sandboxed engine (`yin.vm` or a pure Hiccup/EDN template interpreter) with no host interop or ambient I/O.
-
----
-
-## 9. Phased Implementation Plan & Release Gates
+## 6. Phased Implementation Plan & Release Gates
 
 ### Phase 1 — Single-Owner `.chp` Pipeline & Pilot Views (`orders`, `order-detail`)
-1. **Schema & Flow**: Add `:view/*` attributes to `streams.cljc` (with `"view" -> :views` recovery routing), add `:commerce/views` as the 5th `:boundary :ingress` stream in `flow.cljc` and `docs/design/dao.commerce.md`, and add `:commerce/view-bindings` -> `:commerce/view-fragments` -> `:commerce/view-compose` in `view_algebra.cljc`.
-2. **Owner Publication & Preparation (`src/cljc/dao/commerce/chp.cljc`)**:
-   - Implement pure content blob hashing (`jing/materialize!`), publisher auth, CAS (`:expected-address`), validation, bounded `[abi, addr]` cache, and immutable `render-env` activation on the owner's step.
-   - Add idempotent view migration `v1` in `store/create-store` after recovery.
-3. **Pilot Views & Adapter**:
-   - Move customer `orders` and `order-detail` Hiccup into `resources/views/orders.chp` and `resources/views/order-detail.chp` with pre-filtered per-view contexts.
-   - Add authenticated local publication endpoint + `bb chp:sync` adapter.
+1. **Schema, Flow & Algebra**: Add `:view/*` and `:view.pub/*` schema + `"view"`/`"view.pub"` recovery routing in `streams.cljc`; add `:commerce/views` (5th `:boundary :ingress` stream) and `:commerce/view-bindings` in `flow.cljc` and `docs/design/dao.commerce.md`; add `[eid field]` folding and completeness filtering (`name` + live `address`) in `view_algebra.cljc`.
+2. **Interpreter, Cache & Owner Publication (`src/cljc/dao/commerce/chp.cljc`)**:
+   - Implement the bounded pure EDN `.chp` interpreter, `:chp/action` lowering, output allowlist validator, `[execution-abi addr]` LRU cache, per-view pending-pub linearizer, `:request-id` receipt check, `:expected-rev` CAS, and deterministic `view-error-hiccup`.
+   - Wire `GET /admin/chp/status` and `POST /admin/chp/publish` through the caller-stepped HTTP boundary and add `bb chp:sync`.
+   - Implement static `pilot-defaults-manifest` + idempotent history-aware migration `v1` in `store/create-store`.
+3. **Pilot Views**: Move customer `orders` and `order-detail` into `resources/views/orders.chp` and `resources/views/order-detail.chp`.
 4. **Phase 1 Verification Matrix (`test/dao/commerce/main_test.clj`)**:
-   - Unchanged sync (including after restart and after rollback) returns `:unchanged` with no new tx.
-   - Two concurrent publishers with same `:expected-address` -> one `:committed`, one `:stale-parent`; duplicate delivery is idempotent; close-during-publication settles cleanly.
-   - Algebraic laws: update-before-name fragment arrival, same-tx replacement, true deletion, rollback, permutations, and duplicates.
-   - Cold, warm, LRU-evicted, and restarted renders produce identical HTML; broken `.chp` fails at sync and falls back deterministically at render.
-   - Legacy `:dht` store migration (empty, legacy without views, partial, intentionally removed, already migrated).
-   - Queries: current binding, publication history, and parent ancestry across publish A -> publish B -> rollback A -> restart.
-   - Confidentiality: `"orders"` template cannot see another customer's orders; open idle SSE session retains valid action token across publish.
+   - **Linearization**: Stalled index candidate while view branch and a second publisher advance -> view does not activate before verified manifest covers `tx-t`, and competing publisher is serialized.
+   - **Retry & ABA**: Lost reply with same `:request-id` (including across restart) returns original receipt; `A(1)→B(2)→A(3)` rejects stale delayed `expected-rev=1`; genuine new request for `B` succeeds as `rev=4`; unchanged sync after restart/rollback returns `:unchanged`.
+   - **Determinism & failure**: Warm, LRU-evicted, and restarted owners render identical HTML for the same `(token, authorized-context, ABI, effective-revision)`; compile, invocation, budget, and output-allowlist failures all render the fixed deterministic error projection.
+   - **Security**: Unauthorized publisher rejected; `"orders"` template cannot see another customer's orders; outbound `https://` / `javascript:` URLs, raw `on*` handlers, and undeclared actions are rejected.
+   - **Migration & packaging**: Empty, legacy (products/orders without views), partial/interrupted, intentionally deleted, already-migrated, and packaged clean-checkout startup tests.
+   - **Algebra, queries & lifecycle**: Update-before-name arrival, same-tx replacement, true deletion (no name-only leak), publish A→publish B→rollback A→restart across current/history/ancestry queries, idle SSE action token preservation, and shutdown with pending HTTP reply returning `503`.
 
-### Phase 2 — Bounded `yin.vm` Execution, Remaining Views & 4-Host Parity Gate
-1. Compile `.chp` templates to `yin.vm` bytecode with `:yin/budget` and Hiccup/attribute allowlist validation.
-2. Migrate remaining storefront and admin views to `resources/views/*.chp` and add `bb chp:watch` (enqueuing commands to the running owner).
-3. **4-Host Release Gate**: Run identical canonical-address, compile, budget-exhaustion, escaping, and HTML output fixtures on **CLJ, CLJS, CLJD, and Jolt** before claiming cross-target parity.
+### Phase 2 — Queryable `yin.vm` Datom Lowering, Remaining Views & 4-Host Parity Gate
+1. Lower `.chp` templates into `yin.vm` datoms stored in `dao.jing` so static allowlist verification and schema-to-UI impact analysis run directly as `dao.space.query` Datalog rules.
+2. Migrate remaining storefront and admin views to `resources/views/*.chp`, add `bb chp:watch` (enqueuing commands to the running owner), and optionally add explicit `release-activated` reprojection for idle SSE tabs.
+3. **4-Host Release Gate**: Run identical canonical-address, compile, budget-exhaustion, escaping, and HTML output fixtures on **CLJ, CLJS, CLJD, and Jolt**.
 
 ### Phase 3 — Atomic UI Releases & Multi-Peer DHT Adoption
-1. **Atomic UI Releases**: Store compiled `shop-program` / `admin-program` bytecode in `dao.jing` alongside `.chp` views under a single `:ui/release` manifest, pinned per session lineage (or with explicit continuation migration) so parked sessions are never disrupted mid-flight.
-2. **Multi-Peer DHT Adoption**: Specify trusted remote-head selection, dependency discovery (all referenced `:view/address` and program blobs), verified local availability in `dao.jing`, and a caller-stepped adoption event that keeps the prior release active while any dependency is missing. Test two live owners with delayed blobs, repeated announcements, conflicting heads, and restart.
+1. **Atomic UI Releases**: Co-version `shop-program` / `admin-program` `yin.vm` datom graphs with `.chp` views under a single `:ui/release` manifest, pinned per session lineage (or with explicit continuation migration).
+2. **Multi-Peer DHT Adoption**: Implement trusted remote-head selection, dependency discovery (walking all referenced `:view/address` and program segments), verified local availability in `dao.jing`, and a caller-stepped adoption event that keeps the prior release active while any dependency is missing. Test two live owners with delayed blobs, repeated announcements, conflicting heads, and restart.
