@@ -5,3 +5,8 @@
 target/
 *.log
 .DS_Store
+*~
+#*#
+env.sh
+prod.sh
+resources/public/js/manifest.edn

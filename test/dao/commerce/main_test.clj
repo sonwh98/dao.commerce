@@ -1,9 +1,11 @@
 (ns dao.commerce.main-test
   (:require [dao.commerce.catalog-view :as catalog-view]
             [dao.commerce.client-program :as client-program]
+            [dao.commerce.flow :as commerce-flow]
             [dao.commerce.indexer :as indexer]
             [dao.commerce.main :as main]
             [dao.commerce.store :as store]
+            [dao.commerce.view-algebra :as view-algebra]
             [clojure.data.json :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -11,6 +13,7 @@
             [dao.star.driver :as driver]
             [dao.star.lease :as lease]
             [dao.stream :as stream]
+            [dao.stream.flow :as flow]
             [dao.stream.http :as http]
             [dao.stream.ringbuffer :as ring]
             [yin.vm :as vm]))
@@ -630,4 +633,87 @@
     (let [root (.toAbsolutePath (java.nio.file.Paths/get "resources/public" (make-array String 0)))]
       (is (some? (main/static-file root "/css/dao-commerce.css")))
       (is (some? (main/static-file root "/js/datastar.js")))
-      (is (nil? (main/static-file root "/../../deps.edn"))))))
+      (is (nil? (main/static-file root "/../../deps.edn")))))) 
+
+(deftest dao-stream-flow-topology-and-lifecycle-test
+  (testing "dao.commerce.flow normalizes, validates, executes via dao.stream.flow, and settles cleanly on close!"
+    (let [norm (flow/normalize commerce-flow/commerce-topology)
+          ir (:ir norm)]
+      (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome norm)))
+      (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome (flow/validate-ir ir))))
+      (is (= [:commerce/tx-router
+              :commerce/space-indexer
+              :commerce/jing-materializer
+              :commerce/view-catalog
+              :commerce/view-orders
+              :commerce/view-compose]
+             (:interpreter-order ir)))
+      (is (= #{:commerce/catalog :commerce/inventory :commerce/orders :commerce/baskets
+               :commerce/tx-log :commerce/jing-intake :commerce/candidates
+               :commerce/manifests :commerce/view-fragments :commerce/view-state}
+             (set (keys (:streams ir)))))))
+
+  (testing "store/close! settles all ingress writers and emits complete lifecycle dispositions"
+    (let [st (store/create-store {:mode :mem})
+          snap (catalog-view/snapshot (:catalog-view st))
+          lifecycle (get-in st [:flow :lifecycle])
+          close-res (store/close! st)
+          {:keys [values]} (lease/drain lifecycle (lease/oldest-cursor lifecycle))]
+      (is (= :dao.commerce.catalog-view/product-card
+             (get-in snap [:component-refs "highland-country-sourdough" :component/ref])))
+      (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome close-res)))
+      (is (= 10 (count values)))
+      (is (every? #(= :complete (:dao.stream.flow/disposition %)) values)))))
+
+(deftest algebraic-view-composition-laws-test
+  (testing ":lww-slot tied-version tombstone precedence, late-assert immunity, and idempotence"
+    (let [e1 {:slots {:slot/promo {:t 10 :writer "promo-a" :op :assert
+                                   :component {:component/ref :views/promo-10}}}}
+          e2 {:slots {:slot/promo {:t 10 :writer "promo-b" :op :retract :component nil}}}
+          e3 {:slots {:slot/promo {:t 9  :writer "promo-z" :op :assert
+                                   :component {:component/ref :views/promo-old}}}}
+          e4 {:inventory {"sourdough" {"seed-1" {:status :ok :delta 12}
+                                        "ord-1001" {:status :ok :delta -2}}}}
+          order-a (reduce view-algebra/compose-state view-algebra/empty-algebra-state [e1 e2 e3 e4 e4 e1])
+          order-b (reduce view-algebra/compose-state view-algebra/empty-algebra-state [e4 e3 e2 e1])
+          proj-a (view-algebra/project-view-state order-a 1)
+          proj-b (view-algebra/project-view-state order-b 1)]
+      (is (= order-a order-b))
+      (is (= order-a (view-algebra/compose-state order-a order-a)))
+      (is (= :retract (get-in order-a [:slots :slot/promo :op])))
+      (is (nil? (get-in proj-a [:slots :slot/promo])))
+      (is (= 10 (get-in proj-a [:stock "sourdough"]))) 
+      (is (= proj-a proj-b))))
+
+  (testing ":event-sum-map idempotent duplicates and commutative conflict-preserving merge"
+    (let [seed {:inventory {"sourdough" {"seed-1" {:status :ok :delta 12}}}}
+          d-a  {:inventory {"sourdough" {"inv-7" {:status :ok :delta -2}}}}
+          d-b  {:inventory {"sourdough" {"inv-7" {:status :ok :delta -5}}}}
+          dup  (reduce view-algebra/compose-state seed [d-a d-a])
+          ab   (reduce view-algebra/compose-state seed [d-a d-b])
+          ba   (reduce view-algebra/compose-state seed [d-b d-a])
+          proj-dup (view-algebra/project-view-state dup 1)
+          proj-ab  (view-algebra/project-view-state ab 1)
+          proj-ba  (view-algebra/project-view-state ba 1)]
+      (is (= 10 (get-in proj-dup [:stock "sourdough"])))
+      (is (empty? (:stock-conflicts proj-dup)))
+      (is (= ab ba))
+      (is (= {:status :conflict :deltas #{-5 -2}}
+             (get-in ab [:inventory "sourdough" "inv-7"])))
+      (is (= 12 (get-in proj-ab [:stock "sourdough"])))
+      (is (= {"sourdough" {"inv-7" #{-5 -2}}} (:stock-conflicts proj-ab)))
+      (is (= proj-ab proj-ba))))
+
+  (testing "associativity (a ⊕ b) ⊕ c = a ⊕ (b ⊕ c) across mixed domain fragments"
+    (let [a {:products {[100 :slug] {:t 1 :writer "view/catalog" :op :assert :value "loaf"}
+                        [100 :available?] {:t 1 :writer "view/catalog" :op :assert :value true}}
+             :inventory {"loaf" {"inv-1" {:status :ok :delta 8}}}}
+          b {:products {[100 :available?] {:t 2 :writer "view/catalog" :op :assert :value false}}
+             :orders {[200 :id] {:t 2 :writer "view/orders" :op :assert :value "FL-1001"}}}
+          c {:inventory {"loaf" {"inv-2" {:status :ok :delta -3}}}
+             :baskets {[300 :id] {:t 3 :writer "view/orders" :op :assert :value "b-1"}}}
+          left  (view-algebra/compose-state (view-algebra/compose-state a b) c)
+          right (view-algebra/compose-state a (view-algebra/compose-state b c))]
+      (is (= left right))
+      (is (= false (get-in left [:products [100 :available?] :value])))
+      (is (= 5 (get-in (view-algebra/project-view-state left 1) [:stock "loaf"]))))))

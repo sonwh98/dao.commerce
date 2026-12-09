@@ -1,13 +1,15 @@
 (ns dao.commerce.store
   "dao.commerce stream-native composition facade & transactor.
-   Authoritative state lives ONLY in append-only `dao.stream` logs (`dao.commerce.streams`).
-   Two independent peer interpreters materialize views from those streams:
-   1. `dao.commerce.indexer`      — folds datoms into `dao.space` covered B-trees & `dao.jing`
-   2. `dao.commerce.catalog-view` — folds datoms into pre-materialized HTML & live stock
+   Authoritative state lives ONLY in append-only `dao.stream` logs wired
+   declaratively via `dao.commerce.flow` (`dao.stream.flow` v1).
+   Two independent peer interpreter pipelines materialize views from `:commerce/tx-log`:
+   1. `:commerce/space-indexer` -> `:commerce/jing-materializer` (`dao.space` + `dao.jing` + `verify-candidate` + `HEAD`)
+   2. `:commerce/view-materializer` (pure Hiccup/`ikota` catalog, stock, orders & baskets projection)
 
    Every mutation validates invariants and appends canonical
-   `{:dao.space/transaction {:t n :datoms [...]}}` records onto the domain streams."
+   `{:dao.space/transaction {:t n :datoms [...]}}` records onto the flow's ingress writers."
   (:require [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.flow :as commerce-flow]
             [dao.commerce.indexer :as indexer]
             [dao.commerce.streams :as streams]
             [clojure.string :as str]
@@ -23,10 +25,10 @@
 (def slugify streams/slugify)
 
 (defn create-store
-  "Construct the dao.commerce stream-native store composition:
-   - authoritative domain streams (`:catalog`, `:inventory`, `:orders`)
-   - `dao.space` + `dao.jing` indexer interpreter (`:mem` or `:dht`)
-   - HTML catalog & inventory materializer interpreter"
+  "Construct the dao.commerce `dao.stream.flow` v1 store composition:
+   - validated `#dao/stream` flow graph (`dao.commerce.flow/commerce-topology`)
+   - `dao.space` + `dao.jing` indexer & verified `HEAD` pipeline (`:mem` or `:dht`)
+   - stream-native Hiccup/`ikota` view materializer pipeline"
   [{:keys [mode dht-opts seed-products merchant-wallet admin-wallets admin-emails
            network google-client-id facebook-app-id]
     :or {mode :mem
@@ -35,17 +37,19 @@
          merchant-wallet "DAOCOMMERCE7777777777777777777777777777777777777777777777A"
          admin-wallets #{}
          admin-emails #{"admin@dao.commerce"}}}]
-  (let [s (streams/create-empty-domain-streams)
-        idx (indexer/create-indexer s {:mode mode :dht-opts dht-opts})
+  (let [flow-ctx (commerce-flow/boot-commerce-flow! {:mode mode :dht-opts dht-opts})
+        s (:streams flow-ctx)
+        idx (:indexer flow-ctx)
+        mat (:catalog-view flow-ctx)
         _ (if-let [recovered (indexer/recovered-datoms idx)]
             (streams/restore-domain-streams! s recovered)
             (streams/seed-domain-streams! s {:products seed-products}))
-        mat (catalog-view/create-materializer s)
         norm-emails (->> admin-emails
                          (map #(str/lower-case (str/trim (str %))))
                          (remove str/blank?)
                          set)
         store {:mode mode
+               :flow flow-ctx
                :streams s
                :indexer idx
                :catalog-view mat
@@ -55,22 +59,19 @@
                         :admin-emails norm-emails
                         :google-client-id (str (or google-client-id ""))
                         :facebook-app-id (str (or facebook-app-id ""))}}]
-    ;; Initial interpreter pass over seeded or recovered streams
-    (indexer/step! idx 1)
-    (catalog-view/step! mat)
+    ;; Initial flow pass over seeded or recovered ingress streams
+    (commerce-flow/step-flow! flow-ctx 1)
     store))
 
 (defn step-store!
-  "Explicitly step both peer interpreters (`dao.space` indexer + HTML catalog
-   materializer) over the domain streams on the owner's turn.
-   Returns true when the materialized catalog/inventory HTML view changed."
+  "Explicitly step the `dao.stream.flow` runtime over the domain streams on the
+   owner's turn. Returns true when the materialized catalog/inventory view changed."
   [store now-ms]
-  (indexer/step! (:indexer store) now-ms)
-  (catalog-view/step! (:catalog-view store)))
+  (commerce-flow/step-flow! (:flow store) now-ms))
 
 (defn close!
   [store]
-  (indexer/close! (:indexer store)))
+  (commerce-flow/close-flow! (:flow store)))
 
 (defn manifest-address
   "Latest BLAKE3 `dao.space` manifest address materialized in `dao.jing`."
@@ -251,11 +252,11 @@
                     [eid :product/image img' t-cat datom/default-op]
                     [eid :product/fulfillment fulf' t-cat datom/default-op]
                     [eid :product/available? true t-cat datom/default-op]]]
-    (streams/append-tx! (:catalog st-streams) t-cat cat-datoms)
+    (streams/append-tx! (streams/writer-for st-streams :catalog) t-cat cat-datoms)
     (when (pos? init-stock)
       (let [inv-eid (streams/next-eid! st-streams)
             t-inv (streams/next-t! st-streams)]
-        (streams/append-tx! (:inventory st-streams) t-inv
+        (streams/append-tx! (streams/writer-for st-streams :inventory) t-inv
                             [[inv-eid :inventory/slug s t-inv datom/default-op]
                              [inv-eid :inventory/delta init-stock t-inv datom/default-op]
                              [inv-eid :inventory/reason "new-offering-batch" t-inv datom/default-op]])))
@@ -273,7 +274,7 @@
           next-val (not cur-val)
           st-streams (:streams store)
           t (streams/next-t! st-streams)]
-      (streams/append-tx! (:catalog st-streams) t
+      (streams/append-tx! (streams/writer-for st-streams :catalog) t
                           [[(:eid prod) :product/available? cur-val t (:db/retract datom/reserved)]
                            [(:eid prod) :product/available? next-val t datom/default-op]])
       (step-store! store t)
@@ -291,7 +292,7 @@
     (let [st-streams (:streams store)
           inv-eid (streams/next-eid! st-streams)
           t (streams/next-t! st-streams)]
-      (streams/append-tx! (:inventory st-streams) t
+      (streams/append-tx! (streams/writer-for st-streams :inventory) t
                           [[inv-eid :inventory/slug slug t datom/default-op]
                            [inv-eid :inventory/delta n t datom/default-op]
                            [inv-eid :inventory/reason (or reason "bake-batch") t datom/default-op]])
@@ -364,8 +365,8 @@
                                   [ieid :inventory/delta (- (long qty)) t-inv datom/default-op]
                                   [ieid :inventory/reason (str "order:" order-id) t-inv datom/default-op]]))
                              line-items))]
-    (streams/append-tx! (:orders st-streams) t-ord order-datoms)
-    (streams/append-tx! (:inventory st-streams) t-inv inv-datoms)
+    (streams/append-tx! (streams/writer-for st-streams :orders) t-ord order-datoms)
+    (streams/append-tx! (streams/writer-for st-streams :inventory) t-inv inv-datoms)
     (step-store! store ts)
     order-id))
 
@@ -427,8 +428,8 @@
                                   [ieid :inventory/delta (- (long qty)) t-inv datom/default-op]
                                   [ieid :inventory/reason (str "order:" order-id) t-inv datom/default-op]]))
                              line-items))]
-    (streams/append-tx! (:orders st-streams) t-ord order-datoms)
-    (streams/append-tx! (:inventory st-streams) t-inv inv-datoms)
+    (streams/append-tx! (streams/writer-for st-streams :orders) t-ord order-datoms)
+    (streams/append-tx! (streams/writer-for st-streams :inventory) t-inv inv-datoms)
     (step-store! store ts)
     order-id))
 
@@ -442,7 +443,7 @@
       (throw (ex-info "Order not found" {:reason "Order not found"})))
     (let [st-streams (:streams store)
           t (streams/next-t! st-streams)]
-      (streams/append-tx! (:orders st-streams) t
+      (streams/append-tx! (streams/writer-for st-streams :orders) t
                           [[(:eid order) :order/status (:status order) t (:db/retract datom/reserved)]
                            [(:eid order) :order/status next-status t datom/default-op]])
       (step-store! store t)
@@ -476,6 +477,6 @@
                        [[eid :basket/id bid t datom/default-op]
                         [eid :basket/items-edn edn-str t datom/default-op]
                         [eid :basket/updated-ms ts t datom/default-op]]))]
-        (streams/append-tx! (:baskets st-streams) t datoms)
+        (streams/append-tx! (streams/writer-for st-streams :baskets) t datoms)
         (step-store! store t)
         clean))))

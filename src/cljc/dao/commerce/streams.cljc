@@ -210,6 +210,12 @@
    :jing-intake (new-log!)
    :clock (atom {:next-t 1 :next-eid datom/first-user-id :order-seq 0})})
 
+(defn writer-for
+  "Return the writer handle for domain stream `k` (preferring the fenceable
+   `dao.stream.flow` boundary writer when present)."
+  [streams k]
+  (or (get-in streams [:writers k]) (get streams k)))
+
 (defn seed-domain-streams!
   "Seed initial schema, catalog products, and initial inventory batches into `streams`."
   [streams {:keys [products] :or {products seed-products}}]
@@ -221,8 +227,8 @@
         start-eid (+ datom/first-user-id 16)
         {:keys [catalog-datoms inventory-datoms next-eid]}
         (seed-product-datoms 1 start-eid products)]
-    (append-tx! (:catalog streams) 1 (into schema-ds catalog-datoms))
-    (append-tx! (:inventory streams) 2 inventory-datoms)
+    (append-tx! (writer-for streams :catalog) 1 (into schema-ds catalog-datoms))
+    (append-tx! (writer-for streams :inventory) 2 inventory-datoms)
     (reset! (:clock streams) {:next-t 3 :next-eid (+ next-eid 100) :order-seq 0})
     streams))
 
@@ -254,7 +260,7 @@
                                         (parse-order-seq v)))
                                     datoms))]
     (doseq [[[k t] ds] ordered]
-      (append-tx! (get streams k) t (vec ds)))
+      (append-tx! (writer-for streams k) t (vec ds)))
     (reset! (:clock streams)
             {:next-t (inc max-t)
              :next-eid (+ max-eid 10)

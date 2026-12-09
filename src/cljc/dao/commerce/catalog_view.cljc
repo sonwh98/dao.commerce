@@ -197,28 +197,22 @@
            :orders-by-customer orders-by-customer
            :baskets-by-id baskets-by-id)))
 
-(defn create-materializer
-  "Attach the stream-native Hiccup view materializer to all four domain streams."
-  [streams]
-  {:streams streams
-   :state (atom {:by-eid {}
-                 :inv-events {}
-                 :orders-by-eid {}
-                 :baskets-by-eid {}
-                 :stock {}
-                 :products []
-                 :available []
-                 :by-slug {}
-                 :categories []
-                 :cards-by-slug {}
-                 :orders []
-                 :orders-by-customer {}
-                 :baskets-by-id {}
-                 :version 0
-                 :cursors {:catalog (oldest-cursor (:catalog streams))
-                           :inventory (oldest-cursor (:inventory streams))
-                           :orders (oldest-cursor (:orders streams))
-                           :baskets (oldest-cursor (:baskets streams))}})})
+(def initial-state
+  "Pure, inert initial state for the stream-native Hiccup view reducer."
+  {:by-eid {}
+   :inv-events {}
+   :orders-by-eid {}
+   :baskets-by-eid {}
+   :stock {}
+   :products []
+   :available []
+   :by-slug {}
+   :categories []
+   :cards-by-slug {}
+   :orders []
+   :orders-by-customer {}
+   :baskets-by-id {}
+   :version 0})
 
 (defn- tx-datoms
   [batch]
@@ -227,6 +221,33 @@
     (get-in batch [:dao.space/transaction :datoms])
     (vector? batch) [batch]
     :else []))
+
+(defn fold-domain-event
+  "Pure reducer step for a `{:port :catalog|:inventory|:orders|:baskets :batch tx}`
+   record from `:commerce/tx-log`. Returns the updated derived view state."
+  [st {:keys [port batch]}]
+  (let [apply-fn (case port
+                   :catalog apply-catalog-datom
+                   :inventory apply-inventory-datom
+                   :orders apply-order-datom
+                   :baskets apply-basket-datom
+                   (fn [acc _] acc))
+        ds (tx-datoms batch)]
+    (if (seq ds)
+      (-> (reduce apply-fn st ds)
+          rebuild-derived
+          (update :version inc))
+      st)))
+
+(defn create-materializer
+  "Attach the stream-native Hiccup view materializer to all four domain streams."
+  [streams]
+  {:streams streams
+   :state (atom (assoc initial-state
+                       :cursors {:catalog (oldest-cursor (:catalog streams))
+                                 :inventory (oldest-cursor (:inventory streams))
+                                 :orders (oldest-cursor (:orders streams))
+                                 :baskets (oldest-cursor (:baskets streams))}))})
 
 (defn step!
   "Explicitly advance this interpreter's cursors over `:catalog`, `:inventory`,
