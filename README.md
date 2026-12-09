@@ -1,15 +1,18 @@
 # dao.commerce
 
-A stream-native artisan bakery and flexible e-commerce web application built on **`dao.star`** (`yin.vm` continuations + Datastar SSE), **`dao.stream`**, and **`dao.space` + `dao.jing`**, with **Google OAuth 2.0**, **Facebook Login**, and **Algorand Pera Wallet Connect**.
+A general-purpose, stream-native e-commerce application for **`datom.world`**, built on **`dao.stream` + `dao.stream.flow`**, **`dao.space` + `dao.jing`**, and **`yin.vm`**.
 
-Crafted in small batches and delivered chilled to misty **Da Lat, Vietnam**—designed for artisan breads, wholesome heritage grains, pantry goods, workshops, and subscriptions.
+Authoritative commerce state lives in append-only streams and content-addressed datom indexes—the **`dao.star`** web storefront and merchant UI (Datastar SSE + browser `yin.vm.debruijn.register` client, with Google OAuth 2.0, Facebook Login, and Algorand Pera Wallet Connect) is simply one interface into the system alongside Datalog queries (`bb dql`) and any other stream interpreter or client UI.
+
+Designed for selling physical goods, retail items, services, workshops, and recurring subscriptions—shipping with a customizable sample catalog out of the box.
 
 ## Features
 
-- **Stream-Native Architecture**: Authoritative state lives in append-only `dao.stream` logs (`:catalog`, `:inventory`, `:orders`). Peer interpreters independently materialize the HTML catalog/inventory view (`dao.commerce.catalog-view`) and the `dao.space` + `dao.jing` covered B-tree index (`dao.commerce.indexer`).
-- **Real Multi-Provider Login & Session Close on Logout**: Click **Login** to sign in via **Google OAuth 2.0** (Google Identity Services), **Facebook Login** (Facebook JS SDK), or **Algorand Pera Wallet Connect**. Google and Facebook access tokens are verified server-side against Google UserInfo / Facebook Graph API before establishing a session. **Login** switches to **Logout** while authenticated, and logging out clears the basket and halts/closes the `dao.star` session.
+- **Declarative `dao.stream.flow` v1 Architecture**: Authoritative state lives in append-only `dao.stream` logs (`:commerce/catalog`, `:commerce/inventory`, `:commerce/orders`, `:commerce/baskets`) wired as an explicit bipartite `dao.stream.flow` graph (`src/cljc/dao/commerce/flow.cljc`). Independent peer branches materialize the `dao.space` + `dao.jing` covered B-tree index (`:commerce/space-indexer` -> `:commerce/jing-materializer`) and view snapshots (`:commerce/view-catalog`, `:commerce/view-orders` -> `:commerce/view-compose`). See [`docs/design/dao.commerce.md`](./docs/design/dao.commerce.md).
+- **UI-Agnostic Algebraic View Composition (`⊕`)**: Parallel peer view interpreters emit portable fragments merged commutatively, associatively, and idempotently (`src/cljc/dao/commerce/view_algebra.cljc`) with `:lww-slot` tombstone precedence, conflict-preserving `:event-sum-map` inventory counters, and portable `ikota` component references—decoupling commerce state from any single frontend.
+- **Real Multi-Provider Login & Session Close on Logout**: Click **Login** to sign in via **Google OAuth 2.0** (Google Identity Services), **Facebook Login** (Facebook JS SDK), or **Algorand Pera Wallet Connect**. Google and Facebook access tokens are verified server-side against Google UserInfo / Facebook Graph API before establishing a session. **Login** switches to **Logout** while authenticated, and logging out clears the session basket and halts/closes the `dao.star` session.
 - **15-Minute Idle Auto-Logout (`yin.vm.debruijn.register`)**: Client-side auth and inactivity tracking are written in Clojure (`src/cljc/dao/commerce/client_program.cljc`), compiled to **`yin.vm.debruijn.register`** bytecode, and executed in the browser via `src/cljs/dao/commerce/browser.cljs` (`resources/public/js/dao-commerce-client.js`). Sessions automatically sign out and close after 15 minutes of inactivity.
-- **Single-Button Basket Checkout**: The Basket view provides a single **Buy** button—if you are logged out it opens the Login flow; if you are logged in it completes checkout with `"Payment successful"` and clears the basket.
+- **Persistent Baskets & Single-Button Checkout**: Baskets persist as immutable datoms in `dao.space` across page reloads and migrate seamlessly on login. The Basket view provides a single **Buy** button—if you are logged out it opens the Login flow; if you are logged in it records the order, deducts inventory, displays `"Payment successful"`, and clears the basket.
 - **Reactive Role-Based UI (Guest vs. Customer vs. Admin)**:
   - **Guest**: Clean storefront (`Shop`, `Basket`, `Login`).
   - **Customer**: Customer banner, `Order History` navigation, `Customer` badge, and `Logout`.
@@ -94,7 +97,7 @@ DAO_COMMERCE_PEERS="127.0.0.1:4241,127.0.0.1:4242,127.0.0.1:4243" \
 bb run
 ```
 
-Each stream transaction folded by `dao.commerce.indexer` publishes dirty `dao.space.index` B-tree nodes + manifest into `dao.jing`, announces the updated manifest on the DHT (`dao.space.dht/announce!`), and steps the DHT node inside the main owner loop (`dao.space.dht/step`).
+Each stream transaction folded by `:commerce/space-indexer` in `dao.commerce.flow` publishes dirty `dao.space.index` B-tree nodes and candidates to `:commerce/jing-materializer`, which materializes blobs into `dao.jing`, verifies the manifest via `dao.space.index/verify-candidate`, promotes `HEAD`, announces the manifest on the DHT (`dao.space.dht/announce!`), and steps the DHT node inside the main owner loop (`dao.space.dht/step`).
 
 #### 3. Adding More `dao.jing.dht` Peers
 
