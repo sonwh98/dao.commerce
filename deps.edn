@@ -11,7 +11,7 @@
 {:paths ["src/clj" "src/cljc" "resources"]
  :deps {datomworld/datomworld
         {:git/url "https://github.com/sonwh98/datomworld.git"
-         :git/sha "22eb0ab104478c7edc71e161ec2f145c92ffc72e"
+         :git/sha "731e04b4696c793fa62d7f44ea47d36c98e8b517"
          :deps/root "src"}
         org.clojure/clojure {:mvn/version "1.12.0"}
         org.clojure/core.async {:mvn/version "1.8.741"}
