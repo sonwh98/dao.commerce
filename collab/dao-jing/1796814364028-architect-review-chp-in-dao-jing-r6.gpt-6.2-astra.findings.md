@@ -1,0 +1,46 @@
+Completed-GMT: 2026-12-09 11:06:32 GMT
+Completed-Local: 2026-12-09 18:06:32 +07
+Coding-Agent: codex
+Session-ID: 01a25a04-5136-7bb0-994e-2b2b91a6d6dc
+# Task: Architecture Review (r6) of Content-Addressed .chp Views in dao.jing & dao.stream
+Role: Lead System Architect
+Implementers:
+- Model: gpt-6.2-astra | Assigned: 2026-12-09 18:06:04 +07 | Status: completed | Rationale: Round 6 follow-up resuming the existing Codex Lead System Architect thread (01a25a04-5136-7bb0-994e-2b2b91a6d6dc) per docs/agents/delegate-invocation-reference.md session-continuity rules to verify reconciliation of Round 5 findings in the working-tree r6 draft of docs/design/chp-in-dao-jing.md.
+
+## 1. Architecture decision
+
+**Approve for Phase 1.** The working-tree r6 draft on `main@142feb1` closes both Round 5 protocol blockers. An HTTP retry carries the original immutable event. A new publication advances beyond relevant decisions observed across origins, including after recovery. The receiver can therefore accept a delayed retry without reviving a withdrawn view, while an author who has observed that withdrawal can deliberately publish again.
+
+The publication protocol has no mutable binding cell, expected-revision check, ABA guard, lock table, or globally authoritative writer. Each local owner retains its fenced ingress writer and caller-stepped execution. Independent peers derive the winner from complete events. Approval covers that architecture; the implementation checks below still need executable evidence.
+
+## 2. Round 5 finding reconciliation
+
+| Round 5 item | Disposition | Evidence in the r6 draft |
+|---|---|---|
+| High — retry can create new intent | **Resolved** | The authoring origin mints and retains the envelope before retryable delivery. The endpoint verifies the ID and preserves the clock. The regression case includes an intervening withdrawal and a later deliberate republication. [Lines 113–116](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:113) |
+| High — recovered clock can violate observed causality | **Resolved** | The clock rule includes the origin’s previously minted clocks and all visible admitted origins. Recovery preserves source clocks. The specified `B(40) → restart A → A(41+)` case directly tests the former defect. [Lines 117–123](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:117) |
+| Medium — event schema and audit | **Resolved** | Eight required, versioned fields define identity. `:view/none` is persisted for absent address or predecessor, so the query includes withdrawals and initial publications. Delivery metadata stays outside the event. Audit uses logical ID and the winner comparator. [Envelope](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:93) · [Query](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:144) |
+| Medium — baseline lifecycle | **Resolved** | Baseline identity is reproducible, the package sequence orders upgrades, exact membership is checked against verified recovery, and tier 1 continues to outrank every packaged baseline. [Lines 185–190](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:185) |
+| Phase 1 gate — fold and storage | **Resolved** | The reducer validates a complete normalized event and folds it as a unit. Canonical comparison breaks origin and ID ties. Local eid, transaction time, and arrival order are excluded from selection. Recovery explicitly routes `"view.event"` to `:views`. [Fold](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:125) · [Recovery](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:167) |
+| Phase 1 gate — readiness and public rendering | **Resolved** | `:view-winners` includes withdrawals. Installation checks the current event ID and ABI, while compilation reuse is keyed by ABI and address. Diagnostics stay internal, public HTML/SSE strings are preserved, and output overflow produces a complete fallback. [Readiness](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:192) · [Public contract](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:238) |
+| Phase 1 gate — trust and execution | **Resolved** | Admission binds credentials to origin and tier. The design retains bounded EDN execution, filtered customer context, typed action lowering, and authorization when the action is consumed through `POST /k/<token>`. [Admission](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:204) · [Execution](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:217) |
+| Phase 1 gate — shutdown | **Resolved** | Shutdown fences admissions and drains replies on bounded owner steps while egress is usable. Disconnects cannot undo an append. The specified tests cover disconnects on either side of append. [Shutdown](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:205) · [Test matrix](/Users/sto/workspace/dao.commerce/docs/design/chp-in-dao-jing.md:258) |
+
+## 3. Remaining findings and Phase 1 acceptance checks
+
+| Severity | File:line | Invariant / evidence | Recommended correction or acceptance check |
+|---|---|---|---|
+| Phase 1 acceptance — origin recovery | `chp-in-dao-jing.md:114–123,204` | A CLI can mint an event and exit before any peer durably indexes it. Server status alone cannot recover that origin’s unpublished clock or the bytes required to retry after the source file changes. | Retain the exact envelope and referenced payload before sending, for the retry lifetime the CLI promises. Recover the origin floor from its own retained mint history as well as observed peer history. Test mint → disconnect → edit file → restart CLI → retry. A fresh intent must advance beyond the retained clock. |
+| Phase 1 acceptance — clock exhaustion | `chp-in-dao-jing.md:118–123,206` | `2^53−1` is a valid incoming clock but has no valid successor. Since the observation floor spans all views, accepting that value can halt future minting throughout the observation scope. Authentication identifies the origin; it does not establish how that origin generated its clock. | Document that clock minting is a trusted-origin capability. Test the maximum value and surface exhaustion explicitly to the operator without wrapping, resetting, or dropping history. If independently administered origins will be admitted, define their clock trust and exhaustion policy before enabling them. |
+| Contract clarification — withdrawal ingress | `chp-in-dao-jing.md:37–43,102,205–207` | The endpoint sequence unconditionally describes template validation and blob materialization. A valid withdrawal carries `:view/none` and has no template to fetch, compile, or store. | Branch on the validated operation. Require matching blob content for publication. Accept a normalized withdrawal without a blob, append it through the same writer, and exercise that path through the actual HTTP adapter. |
+| Phase 1 acceptance — storage and recovery | `chp-in-dao-jing.md:107,127,172,185` · `streams.cljc:162,255` · `store.cljc:40` | A unique logical event ID and an idempotent fold do not by themselves prove that the storage index accepts repeated deliveries under independently allocated eids. The current append path accepts prepared datoms, and recovery regroups by stream and transaction. | Deliver one envelope twice before the first index pass. Step through verified indexing, restart, and assert one logical audit row, the same winner, healthy storage diagnostics, and zero additional baseline transactions. Resolve the local event eid consistently if required by the unique-identity contract. |
+| Phase 1 acceptance — public boundaries | `chp-in-dao-jing.md:199,226,236,241` · `program.cljc:124` · `view.cljc:738,754` · `main.cljc:239` | A pure helper test cannot establish consumption-time authorization, complete SSE output on overflow, or shutdown progress while HTTP egress remains open. These guarantees cross existing program, renderer, and site-owner boundaries. | Exercise a foreign order through `/k/<token>`, overflow through the real SSE projector, and a disconnected publication through assembled-site shutdown. Assert unchanged token semantics, exactly one complete fallback, and bounded close. |
+
+## 4. Confirmed properties
+
+- **Append-only history and deterministic selection.** Publications, withdrawals, and rollbacks remain immutable assertions. Pointwise maximum over the specified whole-event order is associative, commutative, and idempotent. Losing events remain auditable.
+- **Independent storage and rendering.** Ingress acceptance, verified durability, peer selection, and local render readiness carry distinct meanings. A peer can select an event before its blob arrives and prepare it later without changing publication history.
+- **Explicit state and control flow.** The proposed fifth ingress and publication interpreter fit the existing Flow graph. Cache ownership, preparation, diagnostics, HTTP effects, and teardown remain explicit and caller-stepped.
+- **Compatibility and scope.** Template execution remains bounded and isolated from ambient host I/O. Public begin/project formats and parked continuations retain their contracts. Four-host execution parity and live DHT adoption remain later release gates.
+
+This was a read-only architecture review. No files were edited and no tests were run.
