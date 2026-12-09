@@ -9,11 +9,13 @@
    Every mutation validates invariants and appends canonical
    `{:dao.space/transaction {:t n :datoms [...]}}` records onto the flow's ingress writers."
   (:require [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.chp :as chp]
             [dao.commerce.flow :as commerce-flow]
             [dao.commerce.indexer :as indexer]
             [dao.commerce.streams :as streams]
             [clojure.string :as str]
-            [dao.datom :as datom]))
+            [dao.datom :as datom]
+            [dao.jing :as jing]))
 
 (def seed-products streams/seed-products)
 (def valid-order-statuses streams/valid-order-statuses)
@@ -24,19 +26,92 @@
 (def format-price-vnd streams/format-price-vnd)
 (def slugify streams/slugify)
 
+(defn- resolve-event-eid!
+  "Return a deterministic local entity ID for `:view.event/id` so duplicate
+   deliveries of the same immutable event before or after indexing resolve to
+   one logical entity and audit row."
+  [store event-id]
+  (let [eids-atom (:chp-event-eids store)]
+    (or (get @eids-atom event-id)
+        (let [existing (some #(when (= event-id (:id %)) (:eid %))
+                             (indexer/query-all-view-events (:indexer store)))
+              eid (or existing (streams/next-eid! (:streams store)))]
+          (get (swap! eids-atom (fn [m] (if (contains? m event-id) m (assoc m event-id eid))))
+               event-id)))))
+
+(defn sync-chp-state!
+  "Synchronize owner-local `.chp` render readiness, immutable prepared snapshot,
+   and observed Lamport clock floor from the materialized catalog-view snapshot."
+  [store]
+  (let [snap (catalog-view/snapshot (:catalog-view store))
+        winners (or (:view-winners snap) {})
+        max-w (reduce (fn [acc w] (max acc (long (or (:clock w) 0)))) 0 (vals winners))
+        prepared (chp/sync-render-env! (:render-env store)
+                                       (:jing-store (:indexer store))
+                                       #(catalog-view/snapshot (:catalog-view store)))]
+    (swap! (:chp-clock-floor store) max max-w)
+    (reset! (:prepared-render-env store) prepared)
+    prepared))
+
+(defn prepared-render-env
+  "Return the latest immutable prepared `.chp` render environment snapshot
+   captured on the owner turn."
+  [store]
+  @(:prepared-render-env store))
+
+(defn record-chp-diagnostics!
+  "Record owner-side `.chp` render/overflow diagnostics on `store`."
+  [store diags]
+  (chp/record-diagnostics! (:render-env store) diags))
+
+(defn chp-diagnostics
+  "Return accumulated owner-side `.chp` preparation, render, and overflow diagnostics."
+  [store]
+  @(:diagnostics (:render-env store)))
+
+(defn- seed-chp-baselines!
+  "Seed missing packaged `:tier 0` baseline `.chp` views from `manifest` against
+   the verified recovered DB basis. Emits zero new transactions when all
+   baseline event IDs are already present."
+  [store manifest existing-ids]
+  (let [entries (when (seq (:views manifest))
+                  (chp/baseline-entries-for-manifest manifest))
+        jing-store (:jing-store (:indexer store))
+        st-streams (:streams store)
+        writer (streams/writer-for st-streams :views)]
+    (reduce (fn [seeded? {:keys [event blob]}]
+              (if (contains? existing-ids (:id event))
+                seeded?
+                (do
+                  (jing/materialize! jing-store blob)
+                  (let [eid (resolve-event-eid! store (:id event))
+                        t (streams/next-t! st-streams)]
+                    (streams/append-tx! writer t (chp/event->datoms eid event t))
+                    (swap! (:chp-clock-floor store) max (:clock event))
+                    true))))
+            false
+            entries)))
+
 (defn create-store
   "Construct the dao.commerce `dao.stream.flow` v1 store composition:
    - validated `#dao/stream` flow graph (`dao.commerce.flow/commerce-topology`)
    - `dao.space` + `dao.jing` indexer & verified `HEAD` pipeline (`:mem` or `:dht`)
-   - stream-native Hiccup/`ikota` view materializer pipeline"
+   - stream-native Hiccup/`ikota` view materializer pipeline
+   - content-addressed `.chp` render environment & packaged baseline seeding"
   [{:keys [mode dht-opts seed-products merchant-wallet admin-wallets admin-emails
-           network google-client-id facebook-app-id]
+           network google-client-id facebook-app-id
+           chp-defaults-manifest chp-bounds chp-auth-token chp-auth-origin
+           chp-principals chp-max-cache-entries chp-enabled?]
     :or {mode :mem
          seed-products streams/seed-products
          network "testnet"
          merchant-wallet "DAOCOMMERCE7777777777777777777777777777777777777777777777A"
          admin-wallets #{}
-         admin-emails #{"admin@dao.commerce"}}}]
+         admin-emails #{"admin@dao.commerce"}
+         chp-defaults-manifest #?(:clj chp/pilot-defaults-manifest :default {:version 1 :views []})
+         chp-bounds chp/default-bounds
+         chp-max-cache-entries 64
+         chp-enabled? #?(:clj true :default false)}}]
   (let [flow-ctx (commerce-flow/boot-commerce-flow! {:mode mode :dht-opts dht-opts})
         s (:streams flow-ctx)
         idx (:indexer flow-ctx)
@@ -48,19 +123,39 @@
                          (map #(str/lower-case (str/trim (str %))))
                          (remove str/blank?)
                          set)
+        render-env (chp/create-render-env {:bounds chp-bounds
+                                           :max-entries chp-max-cache-entries})
         store {:mode mode
                :flow flow-ctx
                :streams s
                :indexer idx
                :catalog-view mat
+               :render-env render-env
+               :prepared-render-env (atom (chp/snapshot-render-env render-env))
+               :chp-clock-floor (atom 0)
+               :chp-event-eids (atom {})
                :config {:network network
                         :merchant-wallet merchant-wallet
                         :admin-wallets (set admin-wallets)
                         :admin-emails norm-emails
                         :google-client-id (str (or google-client-id ""))
-                        :facebook-app-id (str (or facebook-app-id ""))}}]
+                        :facebook-app-id (str (or facebook-app-id ""))
+                        :chp-auth-token chp-auth-token
+                        :chp-auth-origin chp-auth-origin
+                        :chp-principals chp-principals
+                        :chp-enabled? (boolean chp-enabled?)}}]
     ;; Initial flow pass over seeded or recovered ingress streams
     (commerce-flow/step-flow! flow-ctx 1)
+    ;; Recover existing view events from verified DB basis before seeding baselines
+    (let [basis-db (or (indexer/published-db idx) (indexer/db-value idx))
+          existing (indexer/query-all-view-events idx basis-db)
+          existing-ids (set (map :id existing))
+          recovered-floor (reduce (fn [acc ev] (max acc (long (or (:clock ev) 0)))) 0 existing)]
+      (reset! (:chp-event-eids store) (into {} (map (juxt :id :eid)) existing))
+      (swap! (:chp-clock-floor store) max recovered-floor)
+      (when (seed-chp-baselines! store chp-defaults-manifest existing-ids)
+        (commerce-flow/step-flow! flow-ctx 2)))
+    (sync-chp-state! store)
     store))
 
 (defn step-store-detailed!
@@ -68,17 +163,21 @@
    owner's turn and return the detailed step summary (`:changed?`, `:busy?`,
    `:budget-exhausted?`, `:steps`, `:diagnostics`, `:faults`, `:manifests`)."
   ([store now-ms]
-   (commerce-flow/step-flow-detailed! (:flow store) now-ms))
+   (let [res (commerce-flow/step-flow-detailed! (:flow store) now-ms)]
+     (sync-chp-state! store)
+     res))
   ([store now-ms opts]
-   (commerce-flow/step-flow-detailed! (:flow store) now-ms opts)))
+   (let [res (commerce-flow/step-flow-detailed! (:flow store) now-ms opts)]
+     (sync-chp-state! store)
+     res)))
 
 (defn step-store!
   "Explicitly step the `dao.stream.flow` runtime over the domain streams on the
    owner's turn. Returns true when the materialized catalog/inventory view changed."
   ([store now-ms]
-   (commerce-flow/step-flow! (:flow store) now-ms))
+   (boolean (:changed? (step-store-detailed! store now-ms))))
   ([store now-ms opts]
-   (commerce-flow/step-flow! (:flow store) now-ms opts)))
+   (boolean (:changed? (step-store-detailed! store now-ms opts)))))
 
 (defn diagnostics
   "Return accumulated flow diagnostics and faults recorded on `store`."
@@ -498,3 +597,76 @@
         (streams/append-tx! (streams/writer-for st-streams :baskets) t datoms)
         (step-store! store t)
         clean))))
+
+;; ---------------------------------------------------------------------------
+;; Content-Addressed `.chp` View Admissions & Queries
+;; ---------------------------------------------------------------------------
+
+(defn query-all-view-events
+  "Query all deduplicated `:view.event/*` audit records sorted by total order."
+  ([store]
+   (indexer/query-all-view-events (:indexer store)))
+  ([store db]
+   (indexer/query-all-view-events (:indexer store) db)))
+
+(defn query-view-events
+  "Query deduplicated `:view.event/*` audit records for `view-name`."
+  ([store view-name]
+   (indexer/query-view-events (:indexer store) view-name))
+  ([store view-name db]
+   (indexer/query-view-events (:indexer store) view-name db)))
+
+(defn chp-clock-floor
+  "Observed maximum Lamport clock across all origins on this peer."
+  [store]
+  (let [ev-max (reduce (fn [acc ev] (max acc (long (or (:clock ev) 0))))
+                       0
+                       (query-all-view-events store))]
+    (max (long @(:chp-clock-floor store)) ev-max)))
+
+(defn chp-status
+  "Snapshot of active `.chp` views, winning events, ready cache, and causal
+   Lamport clock floor for `GET /admin/chp/status`."
+  [store]
+  (let [snap (catalog-view/snapshot (:catalog-view store))
+        ready (into {} (map (fn [[k v]] [k (select-keys v [:event-id :address])]))
+                    @(:ready (:render-env store)))]
+    {:clock-floor (chp-clock-floor store)
+     :views (or (:views snap) {})
+     :view-winners (or (:view-winners snap) {})
+     :ready-views ready}))
+
+(defn admit-view-event!
+  "Validate and admit a pre-minted normalized `.chp` event envelope onto
+   `:commerce/views` without reminting or mutating its clock/id.
+   - `:publish` requires a matching `.chp` blob, compiles it under bounds, and
+     materializes the blob into `dao.jing`.
+   - `:withdraw` accepts `:address :view/none` without a blob.
+   Does not step the flow automatically; callers (or HTTP ingress) step on their
+   owner turn."
+  [store event blob]
+  (let [ev (chp/validate-event event)
+        jing-store (:jing-store (:indexer store))
+        bounds (get-in store [:render-env :bounds] chp/default-bounds)]
+    (when (= :publish (:op ev))
+      (when-not (and (map? blob) (string? (:chp/source blob)))
+        (throw (ex-info "Publish event requires a canonical .chp blob map"
+                        {:reason :missing-blob :event-id (:id ev)})))
+      (when-not (jing/segment-matches? (:address ev) blob)
+        (throw (ex-info "Blob content does not match event :address"
+                        {:reason :blob-address-mismatch :address (:address ev)})))
+      (chp/compile-template (:view-name ev) (:chp/source blob) bounds)
+      (jing/materialize! jing-store blob))
+    (let [st-streams (:streams store)
+          eid (resolve-event-eid! store (:id ev))
+          t (streams/next-t! st-streams)]
+      (streams/append-tx! (streams/writer-for st-streams :views)
+                          t
+                          (chp/event->datoms eid ev t))
+      (swap! (:chp-clock-floor store) max (:clock ev))
+      {:status :accepted
+       :event-id (:id ev)
+       :view-name (:view-name ev)
+       :op (:op ev)
+       :address (:address ev)
+       :clock (:clock ev)})))

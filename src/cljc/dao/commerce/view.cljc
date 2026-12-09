@@ -6,6 +6,7 @@
    `dao.commerce.catalog-view` stream interpreter snapshot—never querying `dao.space`
    or `dao.commerce.indexer` during HTML construction."
   (:require [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.chp :as chp]
             [dao.commerce.client-program :as client-program]
             [dao.commerce.streams :as streams]
             [clojure.string :as str]
@@ -19,9 +20,16 @@
   (ikota/hiccup->html-str hiccup))
 
 (defn- sse-patch
-  [hiccup]
-  (let [one-line (str/replace (render-hiccup hiccup) #"\r?\n" " ")]
-    (str "event: datastar-patch-elements\ndata: elements " one-line "\n\n")))
+  ([hiccup]
+   (let [one-line (str/replace (render-hiccup hiccup) #"\r?\n" " ")]
+     (str "event: datastar-patch-elements\ndata: elements " one-line "\n\n")))
+  ([hiccup max-output-bytes fallback-hiccup]
+   (let [html (try
+                (chp/render-hiccup-bounded hiccup max-output-bytes)
+                (catch #?(:clj Throwable :default :default) _
+                  (render-hiccup fallback-hiccup)))
+         one-line (str/replace html #"\r?\n" " ")]
+     (str "event: datastar-patch-elements\ndata: elements " one-line "\n\n"))))
 
 (defn expired-sse
   [app-id reload-href]
@@ -686,12 +694,45 @@
                     (post-action-attrs base-path token cancel-act cancel-arg))
      "Cancel"]]])
 
-(defn shop-body-hiccup
-  "Pure Hiccup projection of the storefront from the stream materializer + vm-out model."
+(defn- orders-view-context
+  "Strictly pre-filtered customer-safe context for the `orders` `.chp` view."
+  [config snap wallet auth]
+  (let [logged-in? (not= :guest (user-role-config config wallet auth))
+        orders (if logged-in?
+                 (mapv #(select-keys % [:id :delivery-area :delivery-address :total-microalgo :status])
+                       (orders-for-user snap wallet auth))
+                 [])]
+    {:logged-in? logged-in?
+     :identity-label (user-identity-label wallet auth)
+     :orders orders}))
+
+(defn- order-detail-view-context
+  "Strictly pre-filtered customer-safe context for the `order-detail` `.chp` view.
+   Enforces consumption-time object authorization via `orders-for-user`."
+  [config snap wallet auth selected]
+  (let [logged-in? (not= :guest (user-role-config config wallet auth))
+        order (when logged-in?
+                (some (fn [o]
+                        (when (= (:id o) selected)
+                          (-> (select-keys o [:id :status :delivery-area :delivery-address
+                                              :total-microalgo :total-vnd :items])
+                              (update :items (fn [items]
+                                               (mapv #(select-keys % [:name :unit :qty :price-microalgo])
+                                                     (or items [])))))))
+                      (orders-for-user snap wallet auth)))]
+    {:logged-in? logged-in?
+     :order order}))
+
+(defn shop-body-hiccup-detailed
+  "Pure Hiccup projection of the storefront from the stream materializer + vm-out model.
+   Uses the immutable `prepared-render-env` snapshot captured on the owner turn.
+   Returns `{:hiccup <hiccup> :diagnostics [<diag> ...]}` (zero I/O, zero side effects)."
   [st token model]
   (let [mat (:catalog-view st)
         snap (catalog-view/snapshot mat)
         config (:config st)
+        prepared-env (when (:prepared-render-env st) @(:prepared-render-env st))
+        chp-enabled? (true? (:chp-enabled? config))
         summary (cart-summary snap (:cart model))
         role (user-role-config config (:wallet model) (:auth model))
         page (or (:page model) "catalog")
@@ -699,41 +740,57 @@
         flash (when-not (str/blank? (str (:flash-msg model)))
                 [:div {:class (str "notice " (esc (or (:flash-kind model) "")))}
                  (esc (:flash-msg model))])
-        page-content (case page
-                       "item" [(item-page-hiccup snap token model)]
-                       "cart" [(cart-page-hiccup config token model summary)]
-                       "orders" (if (not= role :guest)
-                                  [(orders-page-hiccup config snap token model)]
-                                  (catalog-page-hiccup mat snap token model))
-                       "order" (if (not= role :guest)
-                                 [(order-detail-page-hiccup config snap token model)]
-                                 (catalog-page-hiccup mat snap token model))
-                       "admin-orders" (if (= role :admin)
-                                        [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")]
-                                        (catalog-page-hiccup mat snap token model))
-                       "admin-products" (if (= role :admin)
-                                          [(admin-products-panel-hiccup snap "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")]
-                                          (catalog-page-hiccup mat snap token model))
-                       "admin-add-product" (if (= role :admin)
-                                             [(admin-add-product-panel-hiccup "" token "admin-add-product" "nav" "admin-products")]
-                                             (catalog-page-hiccup mat snap token model))
-                       (catalog-page-hiccup mat snap token model))]
-    (into [:div {:id "dao-commerce-app"
-                 :data-token (esc token)
-                 :data-role (name role)
-                 :data-signals "{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
-          (concat
-            (shop-header-hiccup config token model (:count summary))
-            [(into [:main {:class "container"}]
-                   (concat
-                     (remove nil? [banner
-                                   [:div {:id "pera-status" :class "notice" :style {:display "none"}}]
-                                   flash])
-                     page-content))
-             [:footer {:class "site-footer"}
-              [:div {:class "footer-inner"}
-               [:div [:strong "dao.commerce — Baked by Generations"] " &middot; Online Bakery delivering to Da Lat, Lam Dong, VN"]
-               [:div "Powered by " [:strong "dao.star"] " &middot; " [:strong "dao.space"] " &middot; " [:strong "yin.vm"]]]]]))))
+        {:keys [page-content diagnostics]}
+        (case page
+          "item" {:page-content [(item-page-hiccup snap token model)] :diagnostics []}
+          "cart" {:page-content [(cart-page-hiccup config token model summary)] :diagnostics []}
+          "orders" (if (not= role :guest)
+                     (if chp-enabled?
+                       (let [ctx (orders-view-context config snap (:wallet model) (:auth model))
+                             res (chp/render-view prepared-env snap "orders" token ctx)]
+                         {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                       {:page-content [(orders-page-hiccup config snap token model)] :diagnostics []})
+                     {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+          "order" (if (not= role :guest)
+                    (if chp-enabled?
+                      (let [ctx (order-detail-view-context config snap (:wallet model) (:auth model) (:selected model))
+                            res (chp/render-view prepared-env snap "order-detail" token ctx)]
+                        {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                      {:page-content [(order-detail-page-hiccup config snap token model)] :diagnostics []})
+                    {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+          "admin-orders" (if (= role :admin)
+                           {:page-content [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")] :diagnostics []}
+                           {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+          "admin-products" (if (= role :admin)
+                             {:page-content [(admin-products-panel-hiccup snap "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")] :diagnostics []}
+                             {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+          "admin-add-product" (if (= role :admin)
+                                {:page-content [(admin-add-product-panel-hiccup "" token "admin-add-product" "nav" "admin-products")] :diagnostics []}
+                                {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+          {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})]
+    {:hiccup
+     (into [:div {:id "dao-commerce-app"
+                  :data-token (esc token)
+                  :data-role (name role)
+                  :data-signals "{act:'',arg:'',q:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
+           (concat
+             (shop-header-hiccup config token model (:count summary))
+             [(into [:main {:class "container"}]
+                    (concat
+                      (remove nil? [banner
+                                    [:div {:id "pera-status" :class "notice" :style {:display "none"}}]
+                                    flash])
+                      page-content))
+              [:footer {:class "site-footer"}
+               [:div {:class "footer-inner"}
+                [:div [:strong "dao.commerce — Baked by Generations"] " &middot; Online Bakery delivering to Da Lat, Lam Dong, VN"]
+                [:div "Powered by " [:strong "dao.star"] " &middot; " [:strong "dao.space"] " &middot; " [:strong "yin.vm"]]]]]))
+     :diagnostics diagnostics}))
+
+(defn shop-body-hiccup
+  "Pure Hiccup projection of the storefront from the stream materializer + vm-out model."
+  [st token model]
+  (:hiccup (shop-body-hiccup-detailed st token model)))
 
 (defn shop-begin
   [st token]
@@ -751,9 +808,24 @@
        :algosdk-url (or algosdk-url "https://cdn.jsdelivr.net/npm/algosdk@2.9.0/+esm")
        :initial-hiccup (shop-body-hiccup st token {:page "catalog" :cart {}})})))
 
-(defn shop-project
+(defn shop-project-detailed
+  "Project the storefront into a bounded Datastar SSE frame and return
+   `{:sse <string> :diagnostics [<diag> ...]}` without side effects."
   [st token model]
-  (sse-patch (shop-body-hiccup st token model)))
+  (let [{:keys [hiccup diagnostics]} (shop-body-hiccup-detailed st token model)
+        max-b (get-in st [:render-env :bounds :max-output-bytes] (:max-output-bytes chp/default-bounds))
+        fallback [:div {:id "dao-commerce-app" :data-token (esc token)}
+                  [:main {:class "container"} (chp/view-error-hiccup (or (:page model) "view"))]]
+        encoded (chp/render-sse-patch-bounded hiccup max-b fallback token)]
+    {:sse (:sse encoded)
+     :diagnostics (into (vec diagnostics) (:diagnostics encoded))}))
+
+(defn shop-project
+  "Pure SSE string projector for `dao.star.driver` (zero side effects; safe for
+   replay and subscription re-projection). Owner/driver adapters that want
+   render/budget diagnostics should call `shop-project-detailed`."
+  [st token model]
+  (:sse (shop-project-detailed st token model)))
 
 ;; ---------------------------------------------------------------------------
 ;; Merchant Backend Projection (/admin)

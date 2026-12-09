@@ -916,3 +916,44 @@ th {
     font-size: 1.45rem;
   }
 }
+
+/* Order History & Order Detail (.chp views) */
+.orders-meta {
+  color: var(--ink-soft);
+  font-size: 0.88rem;
+}
+
+.order-back-btn {
+  margin-bottom: 1rem;
+}
+
+.order-detail-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.order-detail-title {
+  margin: 0;
+}
+
+.order-delivery-meta {
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  margin-top: 0;
+}
+
+.order-total-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.order-total-algo {
+  font-size: 1.25rem;
+}

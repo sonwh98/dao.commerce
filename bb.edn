@@ -65,4 +65,9 @@
   dql
   {:doc "One Datalog query over this project's dao.jing content store: clojure -M -m dao.space.dql (--dir PATH (--head FILE | --address KEY) | --file PATH) --query EDN. Usage: bb dql --help"
    :task (System/exit
-           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.space.dql" *command-line-args*)))}}}
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.space.dql" *command-line-args*)))}
+
+  chp:sync
+  {:doc "Sync resources/views/*.chp to a running dao.commerce peer via /admin/chp/publish (retains minted envelopes locally for safe retry). Usage: bb chp:sync [--url URL] [--token TOKEN] [--origin ORIGIN] [--dir DIR] [--withdraw VIEW]"
+   :task (System/exit
+           (:exit (apply shell {:continue true} "clojure" "-M" "-m" "dao.commerce.chp-sync" *command-line-args*)))}}}

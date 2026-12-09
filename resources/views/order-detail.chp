@@ -1,0 +1,37 @@
+[:div {:class "panel"}
+ [:chp/route {:to :orders :class "btn btn-outline btn-sm order-back-btn"}
+  "← Back to Order History"]
+ [:chp/if [:chp/get :order]
+  [:div
+   [:div {:class "order-detail-header"}
+    [:h2 {:class "order-detail-title"} [:chp/call :str "Order " [:chp/get :order :id]]]
+    [:span {:class [:chp/call :str "status-chip " [:chp/get :order :status]]}
+     [:chp/get :order :status]]]
+   [:p {:class "order-delivery-meta"}
+    [:strong "Delivery:"] " " [:chp/get :order :delivery-area]
+    [:chp/when [:chp/call :not-blank? [:chp/get :order :delivery-address]]
+     [:chp/call :str " · " [:chp/get :order :delivery-address]]]]
+   [:div {:class "table-wrap"}
+    [:table
+     [:thead
+      [:tr
+       [:th "Item"] [:th "Unit"] [:th "Qty"] [:th "Unit Price"] [:th "Subtotal"]]]
+     [:tbody
+      [:chp/for [item [:chp/get :order :items]]
+       [:chp/let [qty [:chp/call :long [:chp/get :item :qty]]
+                  unit-price [:chp/call :long [:chp/get :item :price-microalgo]]
+                  line-total [:chp/call :mul [:chp/get :qty] [:chp/get :unit-price]]]
+        [:tr
+         [:td [:strong [:chp/get :item :name]]]
+         [:td [:chp/get :item :unit]]
+         [:td [:chp/get :qty]]
+         [:td [:chp/call :format-algo [:chp/get :unit-price]]]
+         [:td [:strong [:chp/call :format-algo [:chp/get :line-total]]]]]]]]]]
+   [:div {:class "order-total-row"}
+    [:strong "Total"]
+    [:span {:class "price-algo order-total-algo"}
+     [:chp/call :format-algo [:chp/get :order :total-microalgo]]]
+    [:chp/when [:chp/call :pos? [:chp/call :long [:chp/get :order :total-vnd]]]
+     [:span {:class "price-vnd"}
+      [:chp/call :str "~" [:chp/call :format-price-vnd [:chp/get :order :total-vnd]]]]]]]
+  [:p "Order not found."]]]

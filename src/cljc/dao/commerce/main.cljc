@@ -3,7 +3,8 @@
    Wires two independent dao.star compositions (customer storefront at `/` and
    merchant backend at `/admin`) over one HTTP edge, backed by `dao.space` +
    `dao.jing` (dev `:mem` or prod `:dht`), stepped in a single owner loop."
-  (:require [dao.commerce.effects :as effects]
+  (:require [dao.commerce.chp :as chp]
+            [dao.commerce.effects :as effects]
             [dao.commerce.program :as program]
             [dao.commerce.store :as store]
             [dao.commerce.view :as view]
@@ -19,7 +20,8 @@
             #?(:clj [dao.stream.http.jvm :as http-jvm])
             #?(:clj [org.httpkit.server :as kit]))
   #?(:clj (:import [java.net URLDecoder]
-                   [java.nio.file Files LinkOption Path Paths]))
+                   [java.nio.file Files LinkOption Path Paths]
+                   [java.util.concurrent CountDownLatch TimeUnit]))
   #?(:clj (:gen-class)))
 
 (def ^:private units {:ms 1})
@@ -190,7 +192,7 @@
 
 #?(:clj
    (defn make-edge-handler
-     [{:keys [asset-root shop-handler admin-handler]}]
+     [{:keys [asset-root shop-handler admin-handler chp-handler]}]
      (let [root (.toAbsolutePath (.normalize (Paths/get (str asset-root) (make-array String 0))))]
        (fn [req]
          (let [raw (or (:uri req) "/")
@@ -202,6 +204,8 @@
            (cond
              (nil? decoded) {:status 400 :headers {"content-type" "text/plain"} :body "Bad request"}
              static? (serve-static root decoded-static)
+             (and chp-handler (or (= raw "/admin/chp/status") (= raw "/admin/chp/publish")))
+             (chp-handler req)
              under-admin (admin-handler (assoc req :uri under-admin))
              :else (shop-handler req)))))))
 
@@ -209,21 +213,121 @@
 ;; Full Application Assembly & Lifecycle
 ;; ---------------------------------------------------------------------------
 
+(defn- default-chp-auth-fn
+  "Fail-closed publisher authenticator.
+   Returns `nil` (disabled) unless explicit server-configured credentials are
+   supplied via `:chp-principals` or a non-blank `:chp-auth-token`.
+   Resolves each credential strictly to server-configured `:permitted-origins`
+   and `:permitted-tiers` — never deriving authority from `X-Chp-Origin`."
+  [st]
+  (let [cfg (:config st)
+        principals (:chp-principals cfg)
+        tok (:chp-auth-token cfg)
+        tok-origin (or (:chp-auth-origin cfg) "admin/cli")
+        cred-map (cond
+                   (and (map? principals) (seq principals))
+                   (into {}
+                         (keep (fn [[k v]]
+                                 (when (and (string? k) (not (str/blank? k)) (map? v))
+                                   [k {:permitted-origins (cond
+                                                            (set? (:permitted-origins v)) (:permitted-origins v)
+                                                            (string? (:origin v)) #{(:origin v)}
+                                                            :else #{})
+                                       :permitted-tiers (or (:permitted-tiers v) #{1})}])))
+                         principals)
+
+                   (and (string? tok) (not (str/blank? tok)))
+                   {tok {:permitted-origins #{tok-origin}
+                         :permitted-tiers #{1}}}
+
+                   :else {})]
+    (if (empty? cred-map)
+      (constantly nil)
+      (fn [req]
+        (let [hdrs (or (:headers req) {})
+              auth (or (get hdrs "authorization") (get hdrs "Authorization"))
+              bearer (when (and (string? auth) (str/starts-with? auth "Bearer "))
+                       (str/trim (subs auth 7)))]
+          (when (and bearer (not (str/blank? bearer)))
+            (get cred-map bearer)))))))
+
+(defn- assemble-chp-boundary
+  "Assemble a caller-stepped `dao.stream.http` boundary for `/admin/chp/status`
+   and `/admin/chp/publish`. Request threads only deposit onto `ingress`;
+   admission, indexing, and response emission execute exclusively on the owner
+   turn inside `:step!`."
+  [{:keys [store auth-fn clock-fn]}]
+  (let [bounds (get-in store [:render-env :bounds] chp/default-bounds)
+        max-body (+ 8192 (long (:max-source-bytes bounds)))
+        ingress (ring! 256)
+        egress (ring! 1024)
+        boundary (http/make-boundary
+                   {:ingress {:dao.stream/handle ingress :dao.stream/surface #{:writer}}
+                    :ingress-admission {:retention :evict-oldest :capacity 256
+                                        :value-domain :portable-values
+                                        :lifetime :outlives-boundary}
+                    :egress {:dao.stream/handle egress :dao.stream/surface #{:reader}}
+                    :http/max-open 64
+                    :http/max-body-bytes max-body})
+        ingress-cursor (volatile! (lease/oldest-cursor ingress))
+        fenced? (atom false)
+        step! (fn [now-ms]
+                (let [{:keys [values] next-cur :cursor} (lease/drain ingress @ingress-cursor)]
+                  (vreset! ingress-cursor next-cur)
+                  (doseq [msg values
+                          :when (= :http/request (:http/event msg))]
+                    (let [xid (:http/exchange msg)
+                          resp (chp/handle-chp-request
+                                 {:status-fn #(store/chp-status store)
+                                  :admit-fn (fn [event blob]
+                                              (let [res (store/admit-view-event! store event blob)]
+                                                (store/step-store! store (or now-ms (clock-fn)))
+                                                res))
+                                  :auth-fn auth-fn
+                                  :fenced? @fenced?
+                                  :bounds bounds}
+                                 msg)]
+                      (doseq [effect [{:http/effect :http/head
+                                       :http/status (:status resp)
+                                       :http/headers (:headers resp)}
+                                      {:http/effect :http/chunk
+                                       :http/body (or (:body resp) "")}
+                                      {:http/effect :http/end}]]
+                        (stream/append! egress (assoc effect :http/exchange xid))))))
+                (http/egress-step boundary))]
+    {:boundary boundary
+     :fenced? fenced?
+     :step! step!
+     :stop! (fn []
+              (reset! fenced? true)
+              (step! (clock-fn))
+              (http/stop! boundary))}))
+
 (defn assemble-site
-  "Assemble the complete dao.commerce site (store, storefront, admin, effects) without
-   binding a socket — ideal for deterministic in-memory tests."
-  [{:keys [store-opts timing clock-fn oauth-verifier]
+  "Assemble the complete dao.commerce site (store, storefront, admin, effects, chp boundary)
+   without binding a socket — ideal for deterministic in-memory tests."
+  [{:keys [store-opts timing clock-fn oauth-verifier chp-auth-fn]
     :or {store-opts {}
          clock-fn (fn [] #?(:clj (System/currentTimeMillis) :default 1))}}]
   (let [st (store/create-store store-opts)
+        effect-secret (str (random-uuid) "-" (random-uuid))
+        chp-comp (assemble-chp-boundary
+                   {:store st
+                    :auth-fn (or chp-auth-fn (default-chp-auth-fn st))
+                    :clock-fn clock-fn})
+        shop-project-adapter (fn [token model]
+                               (let [{:keys [sse diagnostics]} (view/shop-project-detailed st token model)]
+                                 (when (seq diagnostics)
+                                   (chp/record-diagnostics! (:render-env st) diagnostics))
+                                 sse))
         shop (assemble-app
-               {:program program/shop-program
+               {:program (program/make-shop-program effect-secret)
                 :begin-fn #(view/shop-begin st %)
-                :project-fn #(view/shop-project st %1 %2)
+                :project-fn shop-project-adapter
                 :subscribe-expired-fn #(view/expired-sse "dao-commerce-app" "/")
                 :timing timing})
         admin (assemble-app
-                {:program program/admin-program
+                {:program (program/make-admin-program effect-secret)
                  :begin-fn #(view/admin-begin st %)
                  :project-fn #(view/admin-project st %1 %2)
                  :subscribe-expired-fn #(view/expired-sse "dao-commerce-admin" "/admin")
@@ -231,18 +335,31 @@
         fx (effects/make-effects (cond-> {:shop-driver (:driver shop)
                                           :admin-driver (:driver admin)
                                           :store st
-                                          :clock-fn clock-fn}
+                                          :clock-fn clock-fn
+                                          :effect-secret effect-secret}
                                    oauth-verifier (assoc :oauth-verifier oauth-verifier)))]
     {:store st
      :shop shop
      :admin admin
+     :chp chp-comp
      :effects fx
      :step! (fn [now-ms]
               ((:step! shop) now-ms)
               ((:step! admin) now-ms)
+              ((:step! chp-comp) now-ms)
               (effects/step! fx)
               (store/step-store! st now-ms))
      :stop! (fn []
+              ;; 1. Fence new CHP admissions immediately (503 for queued/new requests)
+              (reset! (:fenced? chp-comp) true)
+              ;; 2. Drain queued owner-turn work while egress stays open
+              (let [now (clock-fn)]
+                ((:step! chp-comp) now)
+                ((:step! shop) now)
+                ((:step! admin) now)
+                (store/step-store! st now))
+              ;; 3. Stop all HTTP boundaries before closing Flow/storage
+              ((:stop! chp-comp))
               ((:stop! shop))
               ((:stop! admin))
               (store/close! st))}))
@@ -291,6 +408,12 @@
          (System/getenv "DAO_COMMERCE_FACEBOOK_APP_ID")
          (assoc :facebook-app-id (System/getenv "DAO_COMMERCE_FACEBOOK_APP_ID"))
 
+         (System/getenv "DAO_COMMERCE_CHP_AUTH_TOKEN")
+         (assoc :chp-auth-token (System/getenv "DAO_COMMERCE_CHP_AUTH_TOKEN"))
+
+         (System/getenv "DAO_COMMERCE_CHP_AUTH_ORIGIN")
+         (assoc :chp-auth-origin (System/getenv "DAO_COMMERCE_CHP_AUTH_ORIGIN"))
+
          (= mode :dht)
          (assoc :dht-opts {:dir (or (System/getenv "DAO_COMMERCE_DATA_DIR") "target/dao-commerce-dht")
                            :bind-host (or (System/getenv "DAO_COMMERCE_DHT_HOST") "127.0.0.1")
@@ -301,35 +424,49 @@
 #?(:clj
    (defn start!
      "Start the HTTP server and single-owner stepping loop."
-     [{:keys [port host asset-root store-opts timing]
+     [{:keys [port host asset-root store-opts timing chp-auth-fn]
        :or {port 3000 host "0.0.0.0" asset-root default-asset-root}}]
-     (let [site (assemble-site {:store-opts (or store-opts (env->store-opts))
-                                :timing timing})
+     (let [site (assemble-site (cond-> {:store-opts (or store-opts (env->store-opts))
+                                        :timing timing}
+                                 chp-auth-fn (assoc :chp-auth-fn chp-auth-fn)))
+           max-body (+ 8192 (long (get-in site [:store :render-env :bounds :max-source-bytes]
+                                          (:max-source-bytes chp/default-bounds))))
            edge (make-edge-handler {:asset-root asset-root
                                     :shop-handler (http-jvm/handler (get-in site [:shop :boundary]))
-                                    :admin-handler (http-jvm/handler (get-in site [:admin :boundary]))})
-           server (kit/run-server edge {:ip host :port port :max-body 65536 :legacy-return-value? false})
+                                    :admin-handler (http-jvm/handler (get-in site [:admin :boundary]))
+                                    :chp-handler (http-jvm/handler (get-in site [:chp :boundary]))})
+           server (kit/run-server edge {:ip host :port port :max-body max-body :legacy-return-value? false})
            running (atom true)
+           stop-signal (CountDownLatch. 1)
+           stop-called? (atom false)
            tick-ms (get (merge default-timing timing) :tick-ms)
            started (System/currentTimeMillis)
            loop-thread (doto (Thread.
                                (fn []
-                                 (while @running
-                                   (try
-                                     ((:step! site) (- (System/currentTimeMillis) started))
-                                     (catch Throwable t
-                                       (binding [*out* *err*]
-                                         (println "dao.commerce step error:" (.getMessage t)))))
-                                   (Thread/sleep (long tick-ms)))))
+                                 (try
+                                   (while @running
+                                     (try
+                                       ((:step! site) (- (System/currentTimeMillis) started))
+                                       (catch Throwable t
+                                         (binding [*out* *err*]
+                                           (println "dao.commerce step error:" (.getMessage t)))))
+                                     (when @running
+                                       (.await stop-signal (long tick-ms) TimeUnit/MILLISECONDS)))
+                                   (finally
+                                     ((:stop! site)))))
+                               "dao-commerce-owner-loop")
                          (.setDaemon true)
                          (.start))]
        (assoc site
               :port (kit/server-port server)
+              :owner-thread loop-thread
               :stop! (fn []
-                       (reset! running false)
-                       (.join ^Thread loop-thread 2000)
-                       ((:stop! site))
-                       (kit/server-stop! server {:timeout 100}))))))
+                       (when (compare-and-set! stop-called? false true)
+                         (reset! running false)
+                         (.countDown stop-signal)
+                         (when (not= (Thread/currentThread) loop-thread)
+                           (.join ^Thread loop-thread))
+                         (kit/server-stop! server {:timeout 100})))))))
 
 (defn -main
   [& _args]

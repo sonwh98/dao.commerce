@@ -12,7 +12,8 @@
 (def schema-tx
   [{:db/id "attr_product_slug" :db/ident :product/slug :db/unique :db.unique/identity}
    {:db/id "attr_order_id" :db/ident :order/id :db/unique :db.unique/identity}
-   {:db/id "attr_basket_id" :db/ident :basket/id :db/unique :db.unique/identity}])
+   {:db/id "attr_basket_id" :db/ident :basket/id :db/unique :db.unique/identity}
+   {:db/id "attr_view_event_id" :db/ident :view.event/id :db/unique :db.unique/identity}])
 
 (def seed-products
   [{:slug "highland-country-sourdough"
@@ -201,12 +202,13 @@
 
 (defn create-empty-domain-streams
   "Create empty append-only domain streams (`:catalog`, `:inventory`, `:orders`,
-   `:baskets`, `:jing-intake`) with a fresh clock."
+   `:baskets`, `:views`, `:jing-intake`) with a fresh clock."
   []
   {:catalog (new-log!)
    :inventory (new-log!)
    :orders (new-log!)
    :baskets (new-log!)
+   :views (new-log!)
    :jing-intake (new-log!)
    :clock (atom {:next-t 1 :next-eid datom/first-user-id :order-seq 0})})
 
@@ -244,6 +246,7 @@
     "inventory" :inventory
     "order" :orders
     "basket" :baskets
+    "view.event" :views
     :catalog))
 
 (defn- parse-order-seq

@@ -59,42 +59,51 @@
           (fn [page wallet auth basket-id cart category search selected item-from]
             (let [x (await/<! ic)
                   s (get x :signals)
+                  trusted (if (= (get s :_effect-secret) effect-secret) s {})
                   a (get s :act)
                   arg (get s :arg)]
-              (if (get s :order-saved)
+              (if (get trusted :order-selected)
+                (do
+                  (emit "order" wallet auth cart category search (get trusted :order-selected) item-from "" "" nil)
+                  (lp "order" wallet auth basket-id cart category search (get trusted :order-selected) item-from))
+                (if (get trusted :order-select-rejected)
+                  (do
+                    (emit page wallet auth cart category search selected item-from "error" (get trusted :order-select-rejected) nil)
+                    (lp page wallet auth basket-id cart category search selected item-from))
+                  (if (get trusted :order-saved)
                 (do
                   (emit "orders" wallet auth {} category search nil "catalog" "success"
-                        (get s :order-saved)
+                        (get trusted :order-saved)
                         (save-basket-eff wallet auth basket-id {}))
                   (lp "orders" wallet auth basket-id {} category search nil "catalog"))
-                (if (get s :order-rejected)
+                (if (get trusted :order-rejected)
                   (do
-                    (emit page wallet auth cart category search selected item-from "error" (get s :order-rejected) nil)
+                    (emit page wallet auth cart category search selected item-from "error" (get trusted :order-rejected) nil)
                     (lp page wallet auth basket-id cart category search selected item-from))
-                  (if (get s :admin-saved)
+                  (if (get trusted :admin-saved)
                     (do
-                      (emit page wallet auth cart category search selected item-from "success" (get s :admin-saved) nil)
+                      (emit page wallet auth cart category search selected item-from "success" (get trusted :admin-saved) nil)
                       (lp page wallet auth basket-id cart category search selected item-from))
-                    (if (get s :admin-rejected)
+                    (if (get trusted :admin-rejected)
                       (do
-                        (emit page wallet auth cart category search selected item-from "error" (get s :admin-rejected) nil)
+                        (emit page wallet auth cart category search selected item-from "error" (get trusted :admin-rejected) nil)
                         (lp page wallet auth basket-id cart category search selected item-from))
-                      (if (get s :basket-loaded)
-                        (let [loaded (get s :basket-loaded)
-                              bid (if (get s :basket-id) (get s :basket-id) basket-id)]
+                      (if (get trusted :basket-loaded)
+                        (let [loaded (get trusted :basket-loaded)
+                              bid (if (get trusted :basket-id) (get trusted :basket-id) basket-id)]
                           (do
                             (emit page wallet auth loaded category search selected item-from "" "" nil)
                             (lp page wallet auth bid loaded category search selected item-from)))
-                        (if (get s :auth-verified)
-                          (let [au (get s :auth-verified)
-                                loaded (if (get s :cart) (get s :cart) cart)
-                                bid (if (get s :basket-id) (get s :basket-id) basket-id)]
+                        (if (get trusted :auth-verified)
+                          (let [au (get trusted :auth-verified)
+                                loaded (if (get trusted :cart) (get trusted :cart) cart)
+                                bid (if (get trusted :basket-id) (get trusted :basket-id) basket-id)]
                             (do
                               (emit page wallet au loaded category search selected item-from "success" "Signed in." nil)
                               (lp page wallet au bid loaded category search selected item-from)))
-                          (if (get s :auth-rejected)
+                          (if (get trusted :auth-rejected)
                             (do
-                              (emit page wallet nil cart category search selected item-from "error" (get s :auth-rejected) nil)
+                              (emit page wallet nil cart category search selected item-from "error" (get trusted :auth-rejected) nil)
                               (lp page wallet nil basket-id cart category search selected item-from))
                             (if (= a "attach-basket")
                               (let [bid (get s :basketId)]
@@ -122,9 +131,16 @@
                                           (emit "item" wallet auth cart category search arg from "" "" nil)
                                           (lp "item" wallet auth basket-id cart category search arg from)))
                                       (if (= a "order")
-                                        (do
-                                          (emit "order" wallet auth cart category search arg item-from "" "" nil)
-                                          (lp "order" wallet auth basket-id cart category search arg item-from))
+                                        (let [eff (assoc
+                                                    (assoc
+                                                      (assoc
+                                                        (assoc {} :op "select-order")
+                                                        :wallet wallet)
+                                                      :auth auth)
+                                                    :order-id arg)]
+                                          (do
+                                            (emit page wallet auth cart category search selected item-from "" "" eff)
+                                            (lp page wallet auth basket-id cart category search selected item-from)))
                                         (if (= a "add")
                                         (let [c (assoc cart arg (+ 1 (get cart arg 0)))]
                                           (do
@@ -288,12 +304,19 @@
                                                                         (lp page w auth basket-id cart category search selected item-from)))
                                                                     (do
                                                                       (emit page wallet auth cart category search selected item-from "" "" nil)
-                                                                      (lp page wallet auth basket-id cart category search selected item-from)))))))))))))))))))))))))))))))))
+                                                                      (lp page wallet auth basket-id cart category search selected item-from)))))))))))))))))))))))))))))))))))
         (emit "catalog" nil nil {} "" "" nil "catalog" "" "" nil)
         (lp "catalog" nil nil nil {} "" "" nil "catalog")))])
 
+(defn make-shop-program
+  "Construct the storefront `dao.await` program bound to an unforgeable
+   owner-only `effect-secret` so browser-submitted signals can never spoof
+   owner-delivered effect confirmations."
+  [effect-secret]
+  (await/go* shop-forms {'effect-secret effect-secret}))
+
 (def shop-program
-  (await/go* shop-forms {}))
+  (make-shop-program (str (random-uuid))))
 
 (def admin-forms
   '[(let [ic (await/cursor in)]
@@ -316,15 +339,16 @@
           (fn [tab wallet status-filter]
             (let [x (await/<! ic)
                   s (get x :signals)
+                  trusted (if (= (get s :_effect-secret) effect-secret) s {})
                   a (get s :act)
                   arg (get s :arg)]
-              (if (get s :admin-saved)
+              (if (get trusted :admin-saved)
                 (do
-                  (emit tab wallet status-filter "success" (get s :admin-saved) nil)
+                  (emit tab wallet status-filter "success" (get trusted :admin-saved) nil)
                   (lp tab wallet status-filter))
-                (if (get s :admin-rejected)
+                (if (get trusted :admin-rejected)
                   (do
-                    (emit tab wallet status-filter "error" (get s :admin-rejected) nil)
+                    (emit tab wallet status-filter "error" (get trusted :admin-rejected) nil)
                     (lp tab wallet status-filter))
                   (if (= a "tab")
                     (do
@@ -411,5 +435,10 @@
         (emit "orders" nil "" "" "" nil)
         (lp "orders" nil "")))])
 
+(defn make-admin-program
+  "Construct the merchant admin `dao.await` program bound to `effect-secret`."
+  [effect-secret]
+  (await/go* admin-forms {'effect-secret effect-secret}))
+
 (def admin-program
-  (await/go* admin-forms {}))
+  (make-admin-program (str (random-uuid))))

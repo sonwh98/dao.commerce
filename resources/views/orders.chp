@@ -1,0 +1,31 @@
+[:div {:class "panel"}
+ [:h2 "Order History"]
+ [:chp/if [:chp/get :logged-in?]
+  [:chp/if [:chp/call :empty? [:chp/get :orders]]
+   [:div
+    [:p "No orders yet for " [:strong [:chp/get :identity-label]] "."]
+    [:chp/route {:to :catalog :class "btn btn-primary"} "Start Shopping"]]
+   [:div
+    [:p {:class "orders-meta"}
+     "Signed in as " [:strong [:chp/get :identity-label]]]
+    [:div {:class "table-wrap"}
+     [:table
+      [:thead
+       [:tr
+        [:th "Order"] [:th "Delivery"] [:th "Total"] [:th "Status"]]]
+      [:tbody
+       [:chp/for [o [:chp/get :orders]]
+        [:tr
+         [:td
+          [:chp/action {:act :order :order-id [:chp/get :o :id] :class "cart-item-link"}
+           [:strong [:chp/get :o :id]]]]
+         [:td
+          [:chp/get :o :delivery-area]
+          [:chp/when [:chp/call :not-blank? [:chp/get :o :delivery-address]]
+           [:br]
+           [:span {:class "price-vnd"} [:chp/get :o :delivery-address]]]]
+         [:td [:strong [:chp/call :format-algo [:chp/get :o :total-microalgo]]]]
+         [:td [:span {:class [:chp/call :str "status-chip " [:chp/get :o :status]]}
+               [:chp/get :o :status]]]]]]]]]]
+  [:div
+   [:p "Sign in to view your order history."]]]]

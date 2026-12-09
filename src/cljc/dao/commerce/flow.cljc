@@ -37,7 +37,7 @@
   (literal/stream-literal payload))
 
 (def ingress-stream-ids
-  [:commerce/catalog :commerce/inventory :commerce/orders :commerce/baskets])
+  [:commerce/catalog :commerce/inventory :commerce/orders :commerce/baskets :commerce/views])
 
 (def commerce-topology
   "Pure, inert `dao.stream.flow` v1 surface document for `dao.commerce`."
@@ -51,6 +51,8 @@
                                    :dao.stream.flow/boundary :ingress})
     :commerce/baskets        (lit {:dao.stream/type :dao.stream/memory-log
                                    :dao.stream.flow/boundary :ingress})
+    :commerce/views          (lit {:dao.stream/type :dao.stream/memory-log
+                                   :dao.stream.flow/boundary :ingress})
     :commerce/tx-log         (lit {:dao.stream/type :dao.stream/memory-log})
     :commerce/jing-intake    (lit {:dao.stream/type :dao.stream/memory-log})
     :commerce/candidates     (lit {:dao.stream/type :dao.stream/memory-log})
@@ -62,12 +64,13 @@
                                    :dao.stream.flow/retention :evicting-snapshot
                                    :dao.stream.flow/boundary :egress})}
    :interpreters
-   [;; 1. Unify all 4 domain ingress streams onto one explicit :commerce/tx-log
+   [;; 1. Unify all 5 domain ingress streams onto one explicit :commerce/tx-log
     (list '->
           [(lit {:dao.stream.flow/ref :commerce/catalog   :dao.stream.flow/port :catalog})
            (lit {:dao.stream.flow/ref :commerce/inventory :dao.stream.flow/port :inventory})
            (lit {:dao.stream.flow/ref :commerce/orders    :dao.stream.flow/port :orders})
-           (lit {:dao.stream.flow/ref :commerce/baskets   :dao.stream.flow/port :baskets})]
+           (lit {:dao.stream.flow/ref :commerce/baskets   :dao.stream.flow/port :baskets})
+           (lit {:dao.stream.flow/ref :commerce/views     :dao.stream.flow/port :views})]
           {:id :commerce/tx-router
            :fn 'dao.commerce.flow/route-tx
            :input :event
@@ -106,6 +109,14 @@
           (lit :commerce/tx-log)
           {:id :commerce/view-orders
            :fn 'dao.commerce.flow/emit-orders-fragment
+           :result :control}
+          (lit :commerce/view-fragments))
+
+    ;; 3c. Parallel Peer View Interpreter C: .chp view publications -> algebraic fragments
+    (list '->
+          (lit :commerce/tx-log)
+          {:id :commerce/view-publications
+           :fn 'dao.commerce.flow/emit-view-fragment
            :result :control}
           (lit :commerce/view-fragments))
 
@@ -157,6 +168,13 @@
   "Pure stateless stage for `:commerce/view-orders`."
   [event]
   (if-let [frag (view-algebra/orders-tx->fragment event)]
+    {:dao.stream.flow/emit [frag]}
+    {:dao.stream.flow/emit []}))
+
+(defn emit-view-fragment
+  "Pure stateless stage for `:commerce/view-publications`."
+  [event]
+  (if-let [frag (view-algebra/view-tx->fragment event)]
     {:dao.stream.flow/emit [frag]}
     {:dao.stream.flow/emit []}))
 
@@ -391,6 +409,7 @@
         fns {'dao.commerce.flow/route-tx route-tx
              'dao.commerce.flow/emit-catalog-fragment emit-catalog-fragment
              'dao.commerce.flow/emit-orders-fragment emit-orders-fragment
+             'dao.commerce.flow/emit-view-fragment emit-view-fragment
              'dao.commerce.flow/compose-view-fragment compose-view-fragment
              'dao.commerce.flow/make-space-indexer (make-space-indexer-fn index-state)
              'dao.commerce.flow/make-jing-materializer
@@ -426,10 +445,12 @@
                           :inventory (read-only-stream (get-in raw-streams [:commerce/inventory :handle]))
                           :orders (read-only-stream (get-in raw-streams [:commerce/orders :handle]))
                           :baskets (read-only-stream (get-in raw-streams [:commerce/baskets :handle]))
+                          :views (read-only-stream (get-in raw-streams [:commerce/views :handle]))
                           :writers {:catalog (get-in boundary [:commerce/catalog :writer])
                                     :inventory (get-in boundary [:commerce/inventory :writer])
                                     :orders (get-in boundary [:commerce/orders :writer])
-                                    :baskets (get-in boundary [:commerce/baskets :writer])}
+                                    :baskets (get-in boundary [:commerce/baskets :writer])
+                                    :views (get-in boundary [:commerce/views :writer])}
                           :clock (atom {:next-t 1 :next-eid datom/first-user-id :order-seq 0})}
           indexer-handle {:mode mode
                           :streams domain-streams

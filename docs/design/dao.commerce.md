@@ -46,7 +46,7 @@ Retention & gap-policy mapping in `dao.stream.flow` v1:
 ;; dao.commerce.flow/v1-topology
 {:dao.stream.flow/version 1
  :streams
- {;; 4 domain ingress streams (complete retention, Flow-minted fenceable :boundary writers + :boundary-writers settlement)
+ {;; 5 domain ingress streams (complete retention, Flow-minted fenceable :boundary writers + :boundary-writers settlement)
   :commerce/catalog        #dao/stream {:dao.stream/type :dao.stream/memory-log
                                         :dao.stream.flow/boundary :ingress}
   :commerce/inventory      #dao/stream {:dao.stream/type :dao.stream/memory-log
@@ -54,6 +54,8 @@ Retention & gap-policy mapping in `dao.stream.flow` v1:
   :commerce/orders         #dao/stream {:dao.stream/type :dao.stream/memory-log
                                         :dao.stream.flow/boundary :ingress}
   :commerce/baskets        #dao/stream {:dao.stream/type :dao.stream/memory-log
+                                        :dao.stream.flow/boundary :ingress}
+  :commerce/views          #dao/stream {:dao.stream/type :dao.stream/memory-log
                                         :dao.stream.flow/boundary :ingress}
 
   ;; Internal complete-retention streams (private to the Flow runtime)
@@ -71,11 +73,12 @@ Retention & gap-policy mapping in `dao.stream.flow` v1:
                                         :dao.stream.flow/boundary :egress}}
 
  :interpreters
- [;; 1. Unify all 4 domain ingress streams onto one explicit :commerce/tx-log
+ [;; 1. Unify all 5 domain ingress streams onto one explicit :commerce/tx-log
   (-> [#dao/stream {:dao.stream.flow/ref :commerce/catalog   :dao.stream.flow/port :catalog}
        #dao/stream {:dao.stream.flow/ref :commerce/inventory :dao.stream.flow/port :inventory}
        #dao/stream {:dao.stream.flow/ref :commerce/orders    :dao.stream.flow/port :orders}
-       #dao/stream {:dao.stream.flow/ref :commerce/baskets   :dao.stream.flow/port :baskets}]
+       #dao/stream {:dao.stream.flow/ref :commerce/baskets   :dao.stream.flow/port :baskets}
+       #dao/stream {:dao.stream.flow/ref :commerce/views     :dao.stream.flow/port :views}]
       {:id :commerce/tx-router
        :fn dao.commerce.flow/route-tx
        :input :event
@@ -114,6 +117,13 @@ Retention & gap-policy mapping in `dao.stream.flow` v1:
        :result :control}
       #dao/stream :commerce/view-fragments)
 
+  ;; 3c. Parallel Peer View Interpreter C: .chp view events -> algebraic fragments
+  (-> #dao/stream :commerce/tx-log
+      {:id :commerce/view-publications
+       :fn dao.commerce.flow/emit-view-fragment
+       :result :control}
+      #dao/stream :commerce/view-fragments)
+
   ;; 4. Commutative / associative / idempotent algebraic view composer (⊕) -> snapshot egress
   (-> #dao/stream :commerce/view-fragments
       {:id :commerce/view-compose
@@ -123,7 +133,8 @@ Retention & gap-policy mapping in `dao.stream.flow` v1:
                         :inventory {}
                         :orders {}
                         :baskets {}
-                        :slots {}}
+                        :slots {}
+                        :view-events {}}
               :version 0}
        :result :control}
       #dao/stream :commerce/view-state)]}

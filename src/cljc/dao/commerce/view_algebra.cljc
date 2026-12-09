@@ -19,6 +19,7 @@
   (:require [clojure.edn :as edn]
             [clojure.set :as set]
             [dao.commerce.catalog-view :as catalog-view]
+            [dao.commerce.chp :as chp]
             [dao.datom :as datom]
             [dao.jing :as jing]))
 
@@ -112,13 +113,55 @@
   [a b]
   (merge-with merge-lww-slot (or a {}) (or b {})))
 
+(defn- view-op-rank
+  [op]
+  (if (= :withdraw op) 1 0))
+
+(defn compare-view-event
+  "Portable strict 5-level total order over normalized complete `.chp` events:
+   1. Higher `:tier` wins (`1` authored > `0` packaged baseline).
+   2. Higher `:clock` wins (exact integer in `[0, 2^53 - 1]`).
+   3. Tied `[tier clock]`: `:withdraw` (1) beats `:publish` (0).
+   4. Tied `[tier clock op]`: greater `:origin` via `dao.jing/canonical-compare`.
+   5. Tied `[tier clock op origin]`: greater `:id` via `dao.jing/canonical-compare`."
+  [a b]
+  (let [c-tier (compare (long (or (:tier a) 0)) (long (or (:tier b) 0)))]
+    (if-not (zero? c-tier)
+      c-tier
+      (let [c-clock (compare (long (or (:clock a) 0)) (long (or (:clock b) 0)))]
+        (if-not (zero? c-clock)
+          c-clock
+          (let [c-op (compare (view-op-rank (:op a)) (view-op-rank (:op b)))]
+            (if-not (zero? c-op)
+              c-op
+              (let [c-org (jing/canonical-compare (str (:origin a)) (str (:origin b)))]
+                (if-not (zero? c-org)
+                  c-org
+                  (jing/canonical-compare (:id a) (:id b)))))))))))
+
+(defn merge-view-event
+  "Join two complete `.chp` events for the same view name.
+   Associative, commutative, and idempotent."
+  [a b]
+  (cond
+    (nil? a) b
+    (nil? b) a
+    (>= (compare-view-event a b) 0) a
+    :else b))
+
+(defn merge-view-events
+  "Pointwise whole-event join over `{view-name -> event}`."
+  [a b]
+  (merge-with merge-view-event (or a {}) (or b {})))
+
 (def empty-algebra-state
   "Identity element for `compose-state` (⊕)."
-  {:products  {}
-   :inventory {}
-   :orders    {}
-   :baskets   {}
-   :slots     {}})
+  {:products    {}
+   :inventory   {}
+   :orders      {}
+   :baskets     {}
+   :slots       {}
+   :view-events {}})
 
 (defn compose-state
   "Algebraic join `a ⊕ b` over two storefront view states or fragments.
@@ -126,11 +169,12 @@
   [a b]
   (let [a (or a empty-algebra-state)
         b (or b empty-algebra-state)]
-    {:products  (merge-keyed-collection (:products a) (:products b))
-     :inventory (merge-with merge-event-sum-map (:inventory a) (:inventory b))
-     :orders    (merge-keyed-collection (:orders a) (:orders b))
-     :baskets   (merge-keyed-collection (:baskets a) (:baskets b))
-     :slots     (merge-keyed-collection (:slots a) (:slots b))}))
+    {:products    (merge-keyed-collection (:products a) (:products b))
+     :inventory   (merge-with merge-event-sum-map (:inventory a) (:inventory b))
+     :orders      (merge-keyed-collection (:orders a) (:orders b))
+     :baskets     (merge-keyed-collection (:baskets a) (:baskets b))
+     :slots       (merge-keyed-collection (:slots a) (:slots b))
+     :view-events (merge-view-events (:view-events a) (:view-events b))}))
 
 ;; ---------------------------------------------------------------------------
 ;; Transaction Batch -> Algebraic Fragment Extractors (Pure Stateless)
@@ -259,6 +303,44 @@
 
       nil)))
 
+(def ^:private view-event-attr->field
+  {:view.event/id             :id
+   :view.event/schema-version :schema-version
+   :view.event/view-name      :view-name
+   :view.event/op             :op
+   :view.event/tier           :tier
+   :view.event/clock          :clock
+   :view.event/origin         :origin
+   :view.event/address        :address
+   :view.event/observed-prev  :observed-prev})
+
+(defn view-tx->fragment
+  "Pure stateless interpreter (`:commerce/view-publications`):
+   Reconstructs complete normalized `:view.event/*` assertion batches from `:views`,
+   validates each event's canonical `:id`, and folds pointwise by `:view-name`."
+  [{:keys [port batch]}]
+  (when (= port :views)
+    (let [ds (tx-datoms batch)
+          by-eid (reduce (fn [acc [e a v _t m]]
+                           (if (= m (:db/retract datom/reserved))
+                             acc
+                             (if-let [field (get view-event-attr->field a)]
+                               (assoc-in acc [e field] v)
+                               acc)))
+                         {}
+                         ds)
+          folded (reduce-kv (fn [acc _eid raw-ev]
+                              (try
+                                (let [ev (chp/validate-event raw-ev)
+                                      vn (:view-name ev)]
+                                  (update acc vn merge-view-event ev))
+                                (catch #?(:clj Throwable :default :default) _
+                                  acc)))
+                            {}
+                            by-eid)]
+      (when (seq folded)
+        {:view-events folded}))))
+
 ;; ---------------------------------------------------------------------------
 ;; Algebraic State -> Materialized Storefront Snapshot & Portable Component Refs
 ;; ---------------------------------------------------------------------------
@@ -336,7 +418,13 @@
                            (keep (fn [[slot-k {:keys [op component value]}]]
                                    (when (= :assert op)
                                      [slot-k (or component value)])))
-                           (:slots algebra-state))]
+                           (:slots algebra-state))
+        view-winners (or (:view-events algebra-state) {})
+        active-views (into {}
+                           (keep (fn [[vn ev]]
+                                   (when (= :publish (:op ev))
+                                     [vn ev])))
+                           view-winners)]
     {:algebra algebra-state
      :stock stock-by-slug
      :stock-conflicts stock-conflicts
@@ -350,4 +438,6 @@
      :orders-by-customer orders-by-customer
      :baskets-by-id baskets-by-id
      :slots active-slots
+     :view-winners view-winners
+     :views active-views
      :version version}))

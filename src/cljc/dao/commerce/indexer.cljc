@@ -9,6 +9,7 @@
    `dao.space` itself is a pure materialized view of the domain streams."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
+            [dao.commerce.view-algebra :as view-algebra]
             [dao.jing :as jing]
             [dao.jing.mem :as jing-mem]
             [dao.space.dht :as space-dht]
@@ -62,7 +63,8 @@
                    :cursors {:catalog (oldest-cursor (:catalog streams))
                              :inventory (oldest-cursor (:inventory streams))
                              :orders (oldest-cursor (:orders streams))
-                             :baskets (oldest-cursor (:baskets streams))}})}))
+                             :baskets (oldest-cursor (:baskets streams))
+                             :views (when (:views streams) (oldest-cursor (:views streams)))}})}))
 
 (defn recovered-datoms
   "Datoms recovered from a durable directory store's persisted `HEAD`, or nil."
@@ -81,9 +83,9 @@
 
 (defn step!
   "Explicitly advance the indexer's cursors over `catalog`, `inventory`, `orders`,
-   and `baskets` streams, fold new transactions into `dao.space.index`, publish to
-   `jing-intake`, materialize into `dao.jing`, atomically update durable `HEAD`,
-   and step `dao.space.dht`."
+   `baskets`, and `views` streams, fold new transactions into `dao.space.index`,
+   publish to `jing-intake`, materialize into `dao.jing`, atomically update durable
+   `HEAD`, and step `dao.space.dht`."
   [indexer now-ms]
   (let [{:keys [streams local-store jing-store state dht-node]} indexer
         {:keys [index-session jing-observer cursors]} @state
@@ -91,8 +93,12 @@
         i-drain (drain-stream (:inventory streams) (:inventory cursors))
         o-drain (drain-stream (:orders streams) (:orders cursors))
         b-drain (drain-stream (:baskets streams) (:baskets cursors))
+        v-drain (if (:views streams)
+                  (drain-stream (:views streams) (:views cursors))
+                  {:cursor nil :values []})
         all-batches (sort-by #(get-in % [:dao.space/transaction :t] 0)
-                             (concat (:values c-drain) (:values i-drain) (:values o-drain) (:values b-drain)))]
+                             (concat (:values c-drain) (:values i-drain) (:values o-drain)
+                                     (:values b-drain) (:values v-drain)))]
     (when (seq all-batches)
       (let [folded (reduce index/fold-batch index-session all-batches)
             pub (index/publish! folded)
@@ -109,7 +115,8 @@
                :cursors {:catalog (:cursor c-drain)
                          :inventory (:cursor i-drain)
                          :orders (:cursor o-drain)
-                         :baskets (:cursor b-drain)})
+                         :baskets (:cursor b-drain)
+                         :views (:cursor v-drain)})
         (when (and manifest-addr @dht-node)
           (reset! dht-node (space-dht/announce! @dht-node manifest-addr)))))
     (when-let [node @dht-node]
@@ -245,3 +252,44 @@
                        (if (map? m) m {}))
                      (catch Exception _ {}))
          :updated-ms updated-ms}))))
+
+(defn query-all-view-events
+  "Query all normalized `:view.event/*` records from the `dao.space` index
+   (or a supplied `db` such as `published-db`), deduplicated to one logical
+   event per `:view.event/id` and sorted by `view-algebra/compare-view-event`."
+  ([indexer]
+   (query-all-view-events indexer (db-value indexer)))
+  ([_indexer db]
+   (if-not db
+     []
+     (let [view (q/current db)
+           rows (-> (q/q '[:find ?e ?id ?sv ?vn ?op ?tier ?clock ?origin ?addr ?prev
+                           :keys eid id schema-version view-name op tier clock origin address observed-prev
+                           :where
+                           [?e :view.event/id ?id]
+                           [?e :view.event/schema-version ?sv]
+                           [?e :view.event/view-name ?vn]
+                           [?e :view.event/op ?op]
+                           [?e :view.event/tier ?tier]
+                           [?e :view.event/clock ?clock]
+                           [?e :view.event/origin ?origin]
+                           [?e :view.event/address ?addr]
+                           [?e :view.event/observed-prev ?prev]]
+                         view)
+                    q/collect)
+           by-id (reduce (fn [acc row]
+                           (let [id (:id row)]
+                             (if (contains? acc id)
+                               acc
+                               (assoc acc id row))))
+                         {}
+                         rows)]
+       (vec (sort view-algebra/compare-view-event (vals by-id)))))))
+
+(defn query-view-events
+  "Query audit history for `view-name`, deduplicated by `:view.event/id` and
+   sorted by `view-algebra/compare-view-event`."
+  ([indexer view-name]
+   (query-view-events indexer view-name (db-value indexer)))
+  ([indexer view-name db]
+   (vec (filter #(= view-name (:view-name %)) (query-all-view-events indexer db)))))

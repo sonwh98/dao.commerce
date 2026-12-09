@@ -500,9 +500,10 @@
                           (boundary-request! shop-boundary {:method :post :path (str "/k/" tok5)
                                                             :body (json/write-str {:act "order" :arg "FL-1001"})})
                           (step! 95)
+                          (step! 96)
                           (let [order-detail (peek @sub-resp)]
                             (is (str/includes? order-detail "Order FL-1001"))
-                            (is (str/includes? order-detail "&larr; Back to Order History"))
+                            (is (str/includes? order-detail "← Back to Order History"))
                             (is (str/includes? order-detail "Highland Country Sourdough"))
                             (is (str/includes? order-detail "<th>Unit Price</th>"))
                             (is (str/includes? order-detail "<th>Subtotal</th>"))))))))))))
@@ -663,10 +664,11 @@
               :commerce/jing-materializer
               :commerce/view-catalog
               :commerce/view-orders
+              :commerce/view-publications
               :commerce/view-compose]
              (:interpreter-order ir)))
       (is (= #{:commerce/catalog :commerce/inventory :commerce/orders :commerce/baskets
-               :commerce/tx-log :commerce/jing-intake :commerce/candidates
+               :commerce/views :commerce/tx-log :commerce/jing-intake :commerce/candidates
                :commerce/manifests :commerce/view-fragments :commerce/view-state}
              (set (keys (:streams ir)))))))
 
@@ -679,7 +681,7 @@
       (is (= :dao.commerce.catalog-view/product-card
              (get-in snap [:component-refs "highland-country-sourdough" :component/ref])))
       (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome close-res)))
-      (is (= 10 (count values)))
+      (is (= 11 (count values)))
       (is (every? #(= :complete (:dao.stream.flow/disposition %)) values)))))
 
 (deftest algebraic-view-composition-laws-test
@@ -836,7 +838,7 @@
               {:keys [values]} (lease/drain lifecycle (lease/oldest-cursor lifecycle))]
           (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome res3)))
           (is (true? (:storage-closed? res3)))
-          (is (= 10 (count values)))
+          (is (= 11 (count values)))
           (is (every? #(= :complete (:dao.stream.flow/disposition %)) values)))
         (finally
           (store/close! st))))))

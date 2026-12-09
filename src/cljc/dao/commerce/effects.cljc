@@ -6,6 +6,7 @@
    appends confirmation events back to the session's routed input medium.
    Zero hidden threads or global state."
   (:require [dao.commerce.store :as store]
+            [dao.commerce.streams :as streams]
             [clojure.data.json :as json]
             [clojure.string :as str]
             [dao.star.driver :as driver]
@@ -73,7 +74,7 @@
 
 (defn make-effects
   "Construct an explicit effects interpreter handle."
-  [{:keys [shop-driver admin-driver store clock-fn oauth-verifier]
+  [{:keys [shop-driver admin-driver store clock-fn oauth-verifier effect-secret]
     :or {clock-fn (fn [] #?(:clj (System/currentTimeMillis) :default 1))
          oauth-verifier verify-oauth-token}}]
   {:shop-driver shop-driver
@@ -81,19 +82,22 @@
    :store store
    :clock-fn clock-fn
    :oauth-verifier oauth-verifier
+   :effect-secret effect-secret
    :cursors (atom {:shop {} :admin {}})})
 
 (defn- send-confirm!
-  [drv lineage payload]
+  [drv lineage effect-secret payload]
   (when-let [medium (driver/session-medium drv lineage)]
-    (stream/append!
-      medium
-      {:exchange nil
-       :kind :input
-       :lineage lineage
-       :token (:occurrence (driver/latest drv lineage))
-       :event {:http/method :post
-               :http/body (json/write-str payload)}})))
+    (let [tagged (cond-> payload
+                   (some? effect-secret) (assoc :_effect-secret effect-secret))]
+      (stream/append!
+        medium
+        {:exchange nil
+         :kind :input
+         :lineage lineage
+         :token (:occurrence (driver/latest drv lineage))
+         :event {:http/method :post
+                 :http/body (json/write-str tagged)}}))))
 
 (defn- load-and-merge-basket!
   [st clock-fn wallet auth guest-id cart]
@@ -156,6 +160,15 @@
         (when-let [bid (store/basket-key (:wallet effect) (:auth effect) (:basket-id effect))]
           (store/save-basket! st bid {} (clock-fn)))
         nil)
+
+      "select-order"
+      (let [oid (some-> (:order-id effect) str str/trim)
+            owned (when-not (str/blank? oid)
+                    (some #(when (= (:id %) oid) %)
+                          (store/list-orders-for-user st (:wallet effect) (:auth effect))))]
+        (if owned
+          {:order-selected (:id owned)}
+          {:order-select-rejected "Order not found."}))
 
       "create-order"
       (let [oid (store/create-order! st (assoc effect :now-ms (clock-fn)))]
@@ -229,7 +242,7 @@
         (doseq [model (:values r)
                 :when (and (map? model) (map? (:effect model)))]
           (when-let [reply (handler (:effect model))]
-            (send-confirm! drv lineage reply)))))))
+            (send-confirm! drv lineage (:effect-secret fx) reply)))))))
 
 (defn step!
   "One explicit pass of the effects interpreter."
