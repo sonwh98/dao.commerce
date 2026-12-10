@@ -39,7 +39,7 @@
 
 (defn verify-oauth-token
   "Verify a real Google or Facebook OAuth 2.0 access token against the
-   provider's UserInfo / Graph API endpoint. Returns `{:provider :name :email}`
+   provider's UserInfo / Graph API endpoint. Returns `{:provider :name :email :photo}`
    on success or throws `ex-info` on failure."
   [provider access-token]
   (let [p (some-> provider str str/trim str/lower-case)
@@ -57,19 +57,23 @@
                              {:reason "Google session could not be verified. Please sign in again."})))
            {:provider "google"
             :name (or (:name profile) (:email profile) "Google User")
-            :email (or (:email profile) "")})
+            :email (or (:email profile) "")
+            :photo (or (:picture profile) "")})
 
          "facebook"
          (let [encoded (URLEncoder/encode tok "UTF-8")
                profile (http-get-json
-                         (str "https://graph.facebook.com/me?fields=id,name,email&access_token=" encoded)
-                         {})]
+                         (str "https://graph.facebook.com/me?fields=id,name,email,picture.type(square)&access_token=" encoded)
+                         {})
+               photo-url (let [pic (:picture profile)]
+                           (if (map? pic) (:url pic) (str pic)))]
            (when-not (and (map? profile) (:id profile))
              (throw (ex-info "Invalid Facebook access token"
                              {:reason "Facebook session could not be verified. Please sign in again."})))
            {:provider "facebook"
             :name (or (:name profile) (:email profile) "Facebook User")
-            :email (or (:email profile) "")})
+            :email (or (:email profile) "")
+            :photo (or photo-url "")})
 
          (throw (ex-info "Unsupported OAuth provider"
                          {:reason "Unsupported login provider."})))
