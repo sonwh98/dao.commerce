@@ -32,7 +32,8 @@
    :exchange-renew 20000
    :lineage-duration 1800000
    :lineage-renew 600000
-   :subscription-max 3600000})
+   :subscription-max 3600000
+   :heartbeat-ms 5000})
 
 (def default-asset-root "resources/public")
 
@@ -67,7 +68,7 @@
   [{:keys [program project-fn begin-fn subscribe-expired-fn timing step-budget]
     :or {step-budget 10000}}]
   (let [{:keys [tick-ms exchange-duration exchange-renew lineage-duration
-                lineage-renew subscription-max]} (merge default-timing timing)
+                lineage-renew subscription-max heartbeat-ms]} (merge default-timing timing)
         period {:ms tick-ms}
         ex-dur {:ms exchange-duration}
         lin-dur {:ms lineage-duration}
@@ -91,12 +92,14 @@
                     :http/max-open 256 :http/max-body-bytes 65536})
         decl (lease/facts-declaration)
         drv (driver/make-driver
-              {:facts facts :egress egress :begin begin :tick (:driver ticks)
-               :lineage-lease lineage-lease :exchange-lease exchange-lease
-               :program program :step-budget step-budget :project-fn project-fn :begin-fn begin-fn
-               :units units :lineage-renewal-interval lin-interval
-               :exchange-renewal-interval ex-interval
-               :session-capacity 256 :lease-capacity 1024 :facts-declaration decl})
+              (cond-> {:facts facts :egress egress :begin begin :tick (:driver ticks)
+                       :lineage-lease lineage-lease :exchange-lease exchange-lease
+                       :program program :step-budget step-budget :project-fn project-fn :begin-fn begin-fn
+                       :units units :lineage-renewal-interval lin-interval
+                       :exchange-renewal-interval ex-interval
+                       :session-capacity 256 :lease-capacity 1024 :facts-declaration decl}
+                (pos? (long (or heartbeat-ms 0)))
+                (assoc :heartbeat-interval {:ms heartbeat-ms})))
         xl (lease/make-exchange-lease
              {:ingress ingress :egress egress :lease-medium exchange-lease
               :tick (:exchange ticks)
