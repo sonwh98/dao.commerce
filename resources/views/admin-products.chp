@@ -1,0 +1,40 @@
+[:div {:class "panel"}
+ [:div {:class "admin-panel-header"}
+  [:h2 {:class "admin-panel-title"}
+   [:chp/call :str "Catalog Products & Services (" [:chp/call :count [:chp/get :products]] ")"]]
+  [:chp/route {:to :admin-add-product :class "btn btn-primary btn-sm"}
+   "+ Add New Offering"]]
+ [:div {:class "table-wrap"}
+  [:table
+   [:thead
+    [:tr
+     [:th "Offering"] [:th "Type"] [:th "Category"]
+     [:th "Price"] [:th "Live Stock"] [:th "Storefront"]]]
+   [:tbody
+    [:chp/for [p [:chp/get :products]]
+     [:chp/let [vnd [:chp/call :long [:chp/get :p :price-vnd]]
+                stock [:chp/call :long [:chp/get :p :stock]]]
+      [:tr
+       [:td
+        [:strong [:chp/get :p :name]]
+        [:br]
+        [:span {:class "price-vnd"}
+         [:chp/call :str [:chp/get :p :unit] " · /" [:chp/get :p :slug]]]]
+       [:td [:span {:class "status-chip"} [:chp/get :p :kind]]]
+       [:td [:chp/get :p :category]]
+       [:td
+        [:strong [:chp/call :format-algo [:chp/get :p :price-microalgo]]]
+        [:chp/when [:chp/call :pos? [:chp/get :vnd]]
+         [:br]
+         [:span {:class "price-vnd"} [:chp/call :format-price-vnd [:chp/get :vnd]]]]]
+       [:td
+        [:strong [:chp/get :stock]] " left "
+        [:chp/action {:act :add-stock
+                      :slug [:chp/get :p :slug]
+                      :class "btn btn-outline btn-sm admin-stock-btn"}
+         "+5 Batch"]]
+       [:td
+        [:chp/action {:act :toggle-product
+                      :slug [:chp/get :p :slug]
+                      :class [:chp/if [:chp/get :p :available?] "btn btn-sm btn-pine" "btn btn-sm btn-outline"]}
+         [:chp/if [:chp/get :p :available?] "Visible" "Hidden"]]]]]]]]]]

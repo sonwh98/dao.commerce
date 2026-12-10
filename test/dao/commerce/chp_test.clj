@@ -1115,3 +1115,187 @@
                 (is (some? (extract-token next-frame)))))))
         (finally
           ((:stop! site)))))))
+
+;; ---------------------------------------------------------------------------
+;; 10. Phase 2a: Storefront Views (`catalog`, `item-detail`, `cart`) in dao.jing
+;; ---------------------------------------------------------------------------
+
+(deftest storefront-chp-views-extraction-test
+  (testing "all 8 storefront and admin .chp views materialize in dao.jing at boot and render with zero diagnostics"
+    (let [st (store/create-store {:mode :mem})]
+      (try
+        (let [status (store/chp-status st)
+              active-views (set (keys (:views status)))]
+          (is (= #{"catalog" "item-detail" "cart" "orders" "order-detail"
+                   "admin-orders" "admin-products" "admin-add-product"}
+                 active-views))
+          (doseq [vn ["catalog" "item-detail" "cart" "orders" "order-detail"
+                      "admin-orders" "admin-products" "admin-add-product"]]
+            (let [addr (get-in status [:views vn :address])
+                  blob (jing/get (:jing-store (:indexer st)) addr ::missing)]
+              (is (jing/segment-address? addr))
+              (is (map? blob))
+              (is (string? (:chp/source blob)))))
+
+          ;; Catalog renders via .chp with host-lowered :chp/input search box and product cards
+          (let [cat-res (view/shop-body-hiccup-detailed st "tok-cat" {:page "catalog" :cart {}})
+                cat-html (view/render-hiccup (:hiccup cat-res))]
+            (is (empty? (:diagnostics cat-res)))
+            (is (str/includes? cat-html "data-bind:q=\"\""))
+            (is (str/includes? cat-html "evt.key==='Enter'"))
+            (is (str/includes? cat-html "Highland Country Sourdough"))
+            (is (str/includes? cat-html "$act='category'; $arg=''")))
+
+          ;; Item detail renders via .chp
+          (let [item-res (view/shop-body-hiccup-detailed st "tok-item"
+                                                         {:page "item"
+                                                          :selected "highland-country-sourdough"
+                                                          :item-from "catalog"
+                                                          :cart {}})
+                item-html (view/render-hiccup (:hiccup item-res))]
+            (is (empty? (:diagnostics item-res)))
+            (is (str/includes? item-html "← Back to Shop"))
+            (is (str/includes? item-html "Add to Basket")))
+
+          ;; Cart renders via .chp (guest open-login vs logged-in buy)
+          (let [guest-cart-res (view/shop-body-hiccup-detailed st "tok-cart"
+                                                               {:page "cart"
+                                                                :cart {"highland-country-sourdough" 2}})
+                guest-html (view/render-hiccup (:hiccup guest-cart-res))
+                authed-cart-res (view/shop-body-hiccup-detailed st "tok-cart"
+                                                                {:page "cart"
+                                                                 :auth {:provider "google" :name "Lan" :email "lan@dao.commerce"}
+                                                                 :cart {"highland-country-sourdough" 2}})
+                authed-html (view/render-hiccup (:hiccup authed-cart-res))]
+            (is (empty? (:diagnostics guest-cart-res)))
+            (is (str/includes? guest-html "onclick=\"window.DaoCommerceAuth?.openModal()\">Buy</button>"))
+            (is (empty? (:diagnostics authed-cart-res)))
+            (is (str/includes? authed-html "$act='buy'; @post('/k/tok-cart')"))))
+        (finally
+          (store/close! st)))))
+
+  (testing "live hot-swap of catalog.chp in dao.jing immediately updates storefront projection"
+    (let [st (store/create-store {:mode :mem})
+          custom-src "[:div {:class \"panel\"} [:h2 \"Da Lat Seasonal Harvest\"]]"
+          blob (chp/make-chp-blob custom-src)
+          ev (chp/mint-event {:schema-version 1 :view-name "catalog" :op :publish
+                              :tier 1 :clock 10 :origin "admin/ops"
+                              :address (chp/blob-address blob) :observed-prev :view/none})]
+      (try
+        (store/admit-view-event! st ev blob)
+        (store/step-store! st 100)
+        (let [html (view/render-hiccup (view/shop-body-hiccup st "tok-swap" {:page "catalog" :cart {}}))]
+          (is (str/includes? html "Da Lat Seasonal Harvest")))
+        (finally
+          (store/close! st)))))
+
+  (testing ":chp/input and client-action security invariants remain fail-closed"
+    (doseq [bad-src ["[:input {:type \"search\"}]"
+                     "[:div [:chp/input {:field :undeclared}]]"
+                     "[:div [:chp/input {:field :q :onclick \"alert(1)\"}]]"
+                     "[:div [:chp/input {:field :q \"data-bind:evil\" \"\"}]]"
+                     "[:div [:chp/input {:field :q :placeholder {:bad 1}}]]"]]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (chp/compile-template "catalog" bad-src))
+          (str "Expected rejection for: " bad-src)))
+    ;; :open-login is NOT allowed on catalog, only on cart
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (chp/compile-template "catalog" "[:div [:chp/action {:act :open-login} \"Login\"]]")))))
+
+;; ---------------------------------------------------------------------------
+;; 11. Phase 2b: Admin Views (`admin-orders`, `admin-products`, `admin-add-product`) in dao.jing
+;; ---------------------------------------------------------------------------
+
+(deftest admin-chp-views-extraction-test
+  (testing "reactive storefront admin and standalone /admin both render all 3 admin .chp views with correct base-path, action names, $status lowering, and form controls"
+    (let [admin-wallet "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          st (store/create-store {:mode :mem
+                                  :admin-wallets #{admin-wallet}
+                                  :admin-emails #{"admin@dao.commerce"}})]
+      (try
+        ;; Place an order so admin-orders renders status transition buttons
+        (let [oid (store/buy-order! st {:wallet admin-wallet
+                                        :auth {:provider "google" :name "Lan" :email "lan@dao.commerce"}
+                                        :cart {"highland-country-sourdough" 1}
+                                        :now-ms 1700000001000})
+              admin-auth {:provider "google" :name "Baker" :email "admin@dao.commerce"}]
+          (is (= "FL-1001" oid))
+
+          ;; 1. Reactive storefront admin (base-path "")
+          (let [orders-res (view/shop-body-hiccup-detailed st "tok-sa" {:page "admin-orders" :auth admin-auth :cart {}})
+                orders-html (view/render-hiccup (:hiccup orders-res))
+                prods-res (view/shop-body-hiccup-detailed st "tok-sp" {:page "admin-products" :auth admin-auth :cart {}})
+                prods-html (view/render-hiccup (:hiccup prods-res))
+                add-res (view/shop-body-hiccup-detailed st "tok-sadd" {:page "admin-add-product" :auth admin-auth :cart {}})
+                add-html (view/render-hiccup (:hiccup add-res))]
+            (is (empty? (:diagnostics orders-res)))
+            (is (str/includes? orders-html "Customer Orders"))
+            (is (str/includes? orders-html "$act='admin-update-order-status'; $arg='FL-1001'; $status='baking'; @post('/k/tok-sa')"))
+            (is (not (str/includes? orders-html "$act='filter-status'")))
+
+            (is (empty? (:diagnostics prods-res)))
+            (is (str/includes? prods-html "$act='nav'; $arg='admin-add-product'; @post('/k/tok-sp')"))
+            (is (str/includes? prods-html "$act='admin-add-stock'; $arg='highland-country-sourdough'; @post('/k/tok-sp')"))
+            (is (str/includes? prods-html "$act='admin-toggle-product'; $arg='highland-country-sourdough'; @post('/k/tok-sp')"))
+
+            (is (empty? (:diagnostics add-res)))
+            (is (str/includes? add-html "<select"))
+            (is (str/includes? add-html "data-bind:pKind=\"\""))
+            (is (str/includes? add-html "<option value=\"bread\">Bread</option>"))
+            (is (str/includes? add-html "<textarea"))
+            (is (str/includes? add-html "data-bind:pDesc=\"\""))
+            (is (str/includes? add-html "rows=\"3\""))
+            (is (str/includes? add-html "step=\"0.1\""))
+            (is (str/includes? add-html "min=\"0.1\""))
+            (is (str/includes? add-html "$act='admin-add-product'; @post('/k/tok-sadd')"))
+            (is (str/includes? add-html "$act='nav'; $arg='admin-products'; @post('/k/tok-sadd')")))
+
+          ;; 2. Standalone merchant backend (base-path "/admin")
+          (let [orders-html (view/render-hiccup (view/admin-body-hiccup st "tok-ma" {:tab "orders" :wallet admin-wallet}))
+                prods-html (view/render-hiccup (view/admin-body-hiccup st "tok-mp" {:tab "products" :wallet admin-wallet}))
+                add-html (view/render-hiccup (view/admin-body-hiccup st "tok-madd" {:tab "add-product" :wallet admin-wallet}))]
+            (is (str/includes? orders-html "$act='filter-status'; $arg=''; @post('/admin/k/tok-ma')"))
+            (is (str/includes? orders-html "$act='update-order-status'; $arg='FL-1001'; $status='baking'; @post('/admin/k/tok-ma')"))
+
+            (is (str/includes? prods-html "$act='tab'; $arg='add-product'; @post('/admin/k/tok-mp')"))
+            (is (str/includes? prods-html "$act='add-stock'; $arg='highland-country-sourdough'; @post('/admin/k/tok-mp')"))
+            (is (str/includes? prods-html "$act='toggle-product'; $arg='highland-country-sourdough'; @post('/admin/k/tok-mp')"))
+
+            (is (str/includes? add-html "$act='add-product'; @post('/admin/k/tok-madd')"))
+            (is (str/includes? add-html "$act='tab'; $arg='products'; @post('/admin/k/tok-madd')"))))
+        (finally
+          (store/close! st)))))
+
+  (testing "live hot-swap of admin-orders.chp in dao.jing updates standalone /admin immediately"
+    (let [admin-wallet "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          st (store/create-store {:mode :mem :admin-wallets #{admin-wallet}})
+          custom-src "[:div {:class \"panel\"} [:h2 \"Da Lat Bakery Dispatch\"]]"
+          blob (chp/make-chp-blob custom-src)
+          ev (chp/mint-event {:schema-version 1 :view-name "admin-orders" :op :publish
+                              :tier 1 :clock 10 :origin "admin/ops"
+                              :address (chp/blob-address blob) :observed-prev :view/none})]
+      (try
+        (store/admit-view-event! st ev blob)
+        (store/step-store! st 100)
+        (let [html (view/render-hiccup (view/admin-body-hiccup st "tok-swap" {:tab "orders" :wallet admin-wallet}))]
+          (is (str/includes? html "Da Lat Bakery Dispatch")))
+        (finally
+          (store/close! st)))))
+
+  (testing "admin .chp security invariants remain fail-closed"
+    (doseq [bad-src ["[:select {:id \"x\"} [:option {:value \"a\"} \"A\"]]"
+                     "[:textarea {:id \"x\"}]"
+                     "[:input {:type \"number\"}]"
+                     "[:div [:chp/input {:field :evil-field}]]"
+                     "[:div [:chp/input {:field :p-name :onclick \"alert(1)\"}]]"
+                     "[:div [:chp/action {:act :update-status :order-id \"FL-1\"} \"Missing Status\"]]"]]
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (chp/compile-template "admin-add-product" bad-src))
+          (str "Expected rejection for: " bad-src)))
+    ;; Non-string :status extra-signal on admin-orders :update-status must fail closed at evaluation
+    (let [compiled (chp/compile-template
+                     "admin-orders"
+                     "[:div [:chp/action {:act :update-status :order-id \"FL-1\" :status [:chp/get :st]} \"Go\"]]")]
+      (is (thrown-with-msg?
+            clojure.lang.ExceptionInfo #"requires a string :status"
+            (chp/eval-template compiled "tok" {:st {:bad 1}} {}))))))

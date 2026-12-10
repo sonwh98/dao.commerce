@@ -1,0 +1,64 @@
+[:div
+ [:section {:class "hero"}
+  [:div
+   [:span {:class "hero-eyebrow"} "Online-Only Artisan Bakery & Highland Pantry"]
+   [:h1 "Wholesome grains, slow-fermented for misty Da Lat mornings."]
+   [:p "Every loaf, heritage flour, and baking workshop is crafted in small batches and delivered straight to Da Lat. Sign in with Google, Facebook, or Pera Wallet for personalized ordering and instant Algorand checkout."]
+   [:div {:class "hero-meta"}
+    [:span "🌾 Stone-Milled Heritage Grains"]
+    [:span "🌲 Fresh Da Lat Cold-Chain Delivery"]
+    [:span "⚡ Google, Facebook & Pera Wallet"]]]
+  [:div {:class "hero-logo-card"}
+   [:img {:src "/images/dao-commerce.jpg"
+          :alt "dao.commerce — Baked by Generations"}]]]
+ [:div {:class "catalog-toolbar"}
+  [:div {:class "category-pills"}
+   [:chp/action {:act :category
+                 :category ""
+                 :class [:chp/if [:chp/call :blank? [:chp/get :category]] "pill active" "pill"]}
+    "All Offerings"]
+   [:chp/for [c [:chp/get :categories]]
+    [:chp/action {:act :category
+                  :category [:chp/get :c]
+                  :class [:chp/if [:chp/call :eq [:chp/get :c] [:chp/get :category]] "pill active" "pill"]}
+     [:chp/get :c]]]]
+  [:div {:class "search-box"}
+   [:chp/input {:field :q
+                :class "input"
+                :placeholder "Search breads, grains, services..."
+                :value [:chp/get :search]}]
+   [:chp/action {:act :search :class "btn btn-pine btn-sm"} "Search"]]]
+ [:chp/if [:chp/call :empty? [:chp/get :products]]
+  [:div {:class "panel"}
+   [:p "No products or services match your current filter."]]
+  [:section {:class "product-grid"}
+   [:chp/for [p [:chp/get :products]]
+    [:chp/let [stock [:chp/call :long [:chp/get :p :stock]]
+               in-stock [:chp/call :pos? [:chp/get :stock]]
+               vnd [:chp/call :long [:chp/get :p :price-vnd]]]
+     [:article {:class "product-card"}
+      [:div {:class "product-media"}
+       [:img {:src [:chp/get :p :image] :alt [:chp/get :p :name]}]
+       [:span {:class "kind-badge"} [:chp/get :p :kind]]
+       [:chp/if [:chp/get :in-stock]
+        [:span {:class "stock-badge"} [:chp/call :str [:chp/get :stock] " left"]]
+        [:span {:class "stock-badge sold-out"} "Sold out"]]]
+      [:div {:class "product-body"}
+       [:div {:class "product-category"}
+        [:chp/call :str [:chp/get :p :category] " · " [:chp/get :p :unit]]]
+       [:h3 {:class "product-title"} [:chp/get :p :name]]
+       [:p {:class "product-desc"} [:chp/get :p :description]]
+       [:div {:class "product-meta"} [:chp/get :p :fulfillment]]
+       [:div {:class "product-footer"}
+        [:div
+         [:div {:class "price-algo"} [:chp/call :format-algo [:chp/get :p :price-microalgo]]]
+         [:chp/when [:chp/call :pos? [:chp/get :vnd]]
+          [:div {:class "price-vnd"} [:chp/call :str "~" [:chp/call :format-price-vnd [:chp/get :vnd]]]]]]
+        [:div {:class "product-card-actions"}
+         [:chp/action {:act :item :slug [:chp/get :p :slug] :class "btn btn-outline btn-sm"}
+          "Details"]
+         [:chp/if [:chp/get :in-stock]
+          [:chp/action {:act :add :slug [:chp/get :p :slug] :class "btn btn-primary btn-sm"}
+           "Add"]
+          [:span {:class "btn btn-outline btn-sm btn-disabled" :aria-disabled "true"}
+           "Sold out"]]]]]]]]]]]

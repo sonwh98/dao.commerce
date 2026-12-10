@@ -1,0 +1,42 @@
+[:div {:class "panel"}
+ [:h2 "Add Product or Service"]
+ [:p {:class "admin-add-subtitle"}
+  "New items transact directly into " [:strong "dao.space"] " + " [:strong "dao.jing"]
+  " and appear immediately on the dao.commerce storefront."]
+ [:div {:class "form-grid"}
+  [:div {:class "form-field"}
+   [:label {:for "p-name"} "Name *"]
+   [:chp/input {:field :p-name :id "p-name" :class "input" :placeholder "Da Lat Artichoke & Rosemary Focaccia"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-kind"} "Offering Kind"]
+   [:chp/input {:field :p-kind :id "p-kind" :class "select"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-category"} "Category"]
+   [:chp/input {:field :p-category :id "p-category" :class "input" :placeholder "Artisan Breads"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-unit"} "Unit / Portion"]
+   [:chp/input {:field :p-unit :id "p-unit" :class "input" :placeholder "700g loaf or 1 session"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-algo"} "Price (ALGO) *"]
+   [:chp/input {:field :p-algo :id "p-algo" :class "input" :placeholder "12.5"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-vnd"} "Reference Price (VND)"]
+   [:chp/input {:field :p-vnd :id "p-vnd" :class "input" :placeholder "165000"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-stock"} "Initial Bake Batch Stock"]
+   [:chp/input {:field :p-stock :id "p-stock" :class "input" :placeholder "10"}]]
+  [:div {:class "form-field"}
+   [:label {:for "p-fulfillment"} "Fulfillment Method"]
+   [:chp/input {:field :p-fulfillment :id "p-fulfillment" :class "input" :placeholder "Da Lat Bake -> Local Cold-Chain"}]]
+  [:div {:class "form-field full"}
+   [:label {:for "p-image"} "Image Path"]
+   [:chp/input {:field :p-image :id "p-image" :class "input" :placeholder "/images/dao-commerce.jpg"}]]
+  [:div {:class "form-field full"}
+   [:label {:for "p-ingredients"} "Ingredients / Deliverables"]
+   [:chp/input {:field :p-ingredients :id "p-ingredients" :class "input" :placeholder "Organic wheat, Da Lat rosemary, olive oil, sea salt"}]]
+  [:div {:class "form-field full"}
+   [:label {:for "p-desc"} "Description"]
+   [:chp/input {:field :p-desc :id "p-desc" :class "textarea" :placeholder "Describe the flavor, grain provenance, or service details..."}]]]
+ [:div {:class "admin-form-actions"}
+  [:chp/action {:act :publish-product :class "btn btn-primary"} "Publish to Storefront"]
+  [:chp/route {:to :admin-products :class "btn btn-outline"} "Cancel"]]]

@@ -1,0 +1,33 @@
+[:div {:class "panel"}
+ [:chp/if [:chp/get :product]
+  [:div
+   [:chp/if [:chp/get :from-cart?]
+    [:chp/route {:to :cart :class "btn btn-outline btn-sm item-back-btn"} "← Back to Basket"]
+    [:chp/route {:to :catalog :class "btn btn-outline btn-sm item-back-btn"} "← Back to Shop"]]
+   [:div {:class "checkout-grid"}
+    [:div {:class "product-media item-detail-media"}
+     [:img {:src [:chp/get :product :image] :alt [:chp/get :product :name]}]
+     [:span {:class "kind-badge"} [:chp/get :product :kind]]]
+    [:div
+     [:div {:class "product-category"}
+      [:chp/call :str [:chp/get :product :category] " · " [:chp/get :product :unit]]]
+     [:h2 {:class "item-detail-title"} [:chp/get :product :name]]
+     [:p [:chp/get :product :description]]
+     [:chp/when [:chp/call :not-blank? [:chp/get :product :ingredients]]
+      [:p [:strong "Grains / Included:"] " " [:chp/get :product :ingredients]]]
+     [:p [:strong "Fulfillment:"] " " [:chp/get :product :fulfillment]]
+     [:chp/let [vnd [:chp/call :long [:chp/get :product :price-vnd]]]
+      [:div {:class "item-detail-price"}
+       [:div {:class "price-algo item-detail-algo"}
+        [:chp/call :format-algo [:chp/get :product :price-microalgo]]]
+       [:chp/when [:chp/call :pos? [:chp/get :vnd]]
+        [:div {:class "price-vnd"}
+         [:chp/call :str "Approx. " [:chp/call :format-price-vnd [:chp/get :vnd]]]]]]]
+     [:div {:class "item-detail-actions"}
+      [:chp/action {:act :add :slug [:chp/get :product :slug] :class "btn btn-primary"}
+       "Add to Basket"]]]]]
+  [:div
+   [:p "Item not found."]
+   [:chp/if [:chp/get :from-cart?]
+    [:chp/route {:to :cart :class "btn btn-primary"} "← Back to Basket"]
+    [:chp/route {:to :catalog :class "btn btn-primary"} "← Back to Shop"]]]]]

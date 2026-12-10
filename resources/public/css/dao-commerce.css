@@ -240,6 +240,14 @@ a:hover {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.wallet-pill .avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid #B9CDBF;
+}
+
 .cart-badge {
   display: inline-flex;
   align-items: center;
@@ -956,4 +964,105 @@ th {
 
 .order-total-algo {
   font-size: 1.25rem;
+}
+
+/* Catalog, Item Detail & Cart (.chp views) */
+.product-card-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.btn-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.item-back-btn {
+  margin-bottom: 1rem;
+}
+
+.item-detail-media {
+  border-radius: 16px;
+}
+
+.item-detail-title {
+  margin-top: 0.3rem;
+}
+
+.item-detail-price {
+  margin: 1.25rem 0;
+}
+
+.item-detail-algo {
+  font-size: 1.5rem;
+}
+
+.item-detail-actions {
+  display: flex;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.cart-panel {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.cart-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 1rem;
+}
+
+.cart-total-prices {
+  text-align: right;
+}
+
+.cart-total-algo {
+  font-size: 1.3rem;
+}
+
+.cart-checkout-row {
+  margin-top: 1.25rem;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Admin Panels (.chp views) */
+.admin-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.admin-panel-title {
+  margin: 0;
+}
+
+.admin-status-actions {
+  display: flex;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+
+.admin-stock-btn {
+  margin-left: 0.35rem;
+}
+
+.admin-add-subtitle {
+  color: var(--ink-soft);
+  margin-top: -0.4rem;
+  margin-bottom: 1.25rem;
+}
+
+.admin-form-actions {
+  margin-top: 1.25rem;
+  display: flex;
+  gap: 0.75rem;
 }

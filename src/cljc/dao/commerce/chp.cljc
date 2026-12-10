@@ -40,19 +40,70 @@
    :max-output-bytes  262144})
 
 (def view-schemas
-  "Per-view declared typed action and route schemas for Phase 1 pilot views."
-  {"orders"
+  "Per-view declared typed action, input, and route schemas for `.chp` views."
+  {"catalog"
+   {:actions {:category {:act "category" :arg-key :category :arg-type :string}
+              :search   {:act "search"}
+              :item     {:act "item" :arg-key :slug :arg-type :string}
+              :add      {:act "add" :arg-key :slug :arg-type :string}}
+    :inputs  {:q {:bind "q" :type "search" :submit-act "search"}}
+    :routes  #{:catalog :cart :orders}}
+   "item-detail"
+   {:actions {:add {:act "add" :arg-key :slug :arg-type :string}}
+    :routes  #{:catalog :cart :orders}}
+   "cart"
+   {:actions {:item       {:act "item" :arg-key :slug :arg-type :string}
+              :add        {:act "add" :arg-key :slug :arg-type :string}
+              :dec        {:act "dec" :arg-key :slug :arg-type :string}
+              :remove     {:act "remove" :arg-key :slug :arg-type :string}
+              :buy        {:act "buy"}
+              :open-login {:client-fn "window.DaoCommerceAuth?.openModal()"}}
+    :routes  #{:catalog :cart :orders}}
+   "orders"
    {:actions {:order {:act "order" :arg-key :order-id :arg-type :string}}
     :routes  #{:catalog :cart :orders}}
    "order-detail"
    {:actions {}
-    :routes  #{:orders :catalog :cart}}})
+    :routes  #{:orders :catalog :cart}}
+   "admin-orders"
+   {:actions {:filter-status {:act "filter-status" :arg-key :status :arg-type :string}
+              :update-status {:act "admin-update-order-status"
+                              :arg-key :order-id
+                              :arg-type :string
+                              :extra-signal {:signal "status" :key :status :type :string}}}
+    :routes  #{}}
+   "admin-products"
+   {:actions {:add-stock      {:act "admin-add-stock" :arg-key :slug :arg-type :string}
+              :toggle-product {:act "admin-toggle-product" :arg-key :slug :arg-type :string}}
+    :routes  #{:admin-add-product}}
+   "admin-add-product"
+   {:actions {:publish-product {:act "admin-add-product"}}
+    :inputs  {:p-name        {:bind "pName" :type "text"}
+              :p-kind        {:bind "pKind"
+                              :tag :select
+                              :options [["bread" "Bread"]
+                                        ["pastry" "Pastry"]
+                                        ["grain" "Wholesome Grain / Flour"]
+                                        ["pantry" "Pantry / Coffee / Honey"]
+                                        ["service" "Service / Workshop / Subscription"]
+                                        ["merch" "Merchandise / Gift Box"]]}
+              :p-category    {:bind "pCategory" :type "text"}
+              :p-unit        {:bind "pUnit" :type "text"}
+              :p-algo        {:bind "pAlgo" :type "number" :step "0.1" :min "0.1"}
+              :p-vnd         {:bind "pVnd" :type "number" :step "1000" :min "0"}
+              :p-stock       {:bind "pStock" :type "number" :step "1" :min "0"}
+              :p-fulfillment {:bind "pFulfillment" :type "text"}
+              :p-image       {:bind "pImage" :type "text"}
+              :p-ingredients {:bind "pIngredients" :type "text"}
+              :p-desc        {:bind "pDesc" :tag :textarea :rows "3"}}
+    :routes  #{:admin-products}}})
 
 (def allowed-tags
-  "Closed allowlist of HTML tags permitted directly in pilot `.chp` templates.
-   Interactive elements (`:button`) are produced exclusively by host-lowered
-   `:chp/action` and `:chp/route` directives."
-  #{:div :span :p :h1 :h2 :h3 :h4 :strong :em :small :br :hr
+  "Closed allowlist of HTML tags permitted directly in `.chp` templates.
+   Interactive elements (`:button`, `:input`, `:select`, `:option`, `:textarea`)
+   are produced exclusively by host-lowered `:chp/action`, `:chp/route`, and
+   `:chp/input` directives."
+  #{:div :span :p :h1 :h2 :h3 :h4 :strong :em :small :br :hr :label
     :table :thead :tbody :tfoot :tr :th :td :ul :ol :li
     :section :article :header :footer :img :code :pre})
 
@@ -61,7 +112,7 @@
    All `on*`, `data-*` (including every Datastar directive), and `:style`
    attributes are excluded; `:src` is permitted only on `:img` via local-path
    validation."
-  #{:class :id :colspan :rowspan :scope :title :alt :role :aria-label :aria-hidden})
+  #{:class :id :for :colspan :rowspan :scope :title :alt :role :aria-label :aria-hidden :aria-disabled})
 
 (def allowed-helpers
   "Closed allowlist of pure template helper functions."
@@ -74,6 +125,7 @@
    :count            {:arity 1 :work 1}
    :long             {:arity 1 :work 1}
    :mul              {:arity 2 :work 1}
+   :eq               {:arity 2 :work 1}
    :str              {:arity :vararg :work 2}})
 
 (def min-sse-frame-bytes
@@ -83,20 +135,28 @@
 
 (def execution-abi
   "Versioned ABI key for compiled `.chp` template cache isolation."
-  {:engine-version        2
-   :helper-table-version  2
+  {:engine-version        4
+   :helper-table-version  3
    :renderer-version      4
-   :action-schema-version 1
-   :program-actions       #{"nav" "order"}
+   :action-schema-version 3
+   :program-actions       #{"nav" "order" "category" "search" "item" "add" "dec" "remove" "buy"
+                            "tab" "filter-status" "update-order-status" "add-stock" "toggle-product" "add-product"
+                            "admin-update-order-status" "admin-add-stock" "admin-toggle-product" "admin-add-product"}
    :allowed-tags          allowed-tags
    :allowed-attrs         allowed-attrs
    :view-schemas          view-schemas})
 
 (def pilot-defaults-manifest
-  "Static packaged baseline manifest for Phase 1 pilot views."
+  "Static packaged baseline manifest for `.chp` storefront and admin views."
   {:version 1
-   :views [{:name "orders"       :resource "views/orders.chp"}
-           {:name "order-detail" :resource "views/order-detail.chp"}]})
+   :views [{:name "catalog"           :resource "views/catalog.chp"}
+           {:name "item-detail"       :resource "views/item-detail.chp"}
+           {:name "cart"              :resource "views/cart.chp"}
+           {:name "orders"            :resource "views/orders.chp"}
+           {:name "order-detail"      :resource "views/order-detail.chp"}
+           {:name "admin-orders"      :resource "views/admin-orders.chp"}
+           {:name "admin-products"    :resource "views/admin-products.chp"}
+           {:name "admin-add-product" :resource "views/admin-add-product.chp"}]})
 
 ;; ---------------------------------------------------------------------------
 ;; Portable UTF-8 Byte Accounting
@@ -717,17 +777,25 @@
                     :chp/action
                     (let [[opts & body] args
                           act-k (:act opts)
-                          spec (get-in schema [:actions act-k])]
+                          spec (get-in schema [:actions act-k])
+                          arg-key (:arg-key spec)
+                          extra-key (get-in spec [:extra-signal :key])]
                       (when-not (and (map? opts) spec)
                         (throw (ex-info (str "Undeclared action for view " view-name ": " act-k)
                                         {:reason :undeclared-action :view view-name :act act-k})))
-                      (let [arg-key (:arg-key spec)
-                            arg-expr (get opts arg-key)]
-                        (when (nil? arg-expr)
-                          (throw (ex-info (str "Missing action argument " arg-key)
-                                          {:reason :missing-action-arg :arg-key arg-key})))
-                        (walk-expr arg-expr))
-                      (doseq [[k v] (dissoc opts :act (:arg-key spec))]
+                      (when arg-key
+                        (let [arg-expr (get opts arg-key)]
+                          (when (nil? arg-expr)
+                            (throw (ex-info (str "Missing action argument " arg-key)
+                                            {:reason :missing-action-arg :arg-key arg-key})))
+                          (walk-expr arg-expr)))
+                      (when extra-key
+                        (let [extra-expr (get opts extra-key)]
+                          (when (nil? extra-expr)
+                            (throw (ex-info (str "Missing action argument " extra-key)
+                                            {:reason :missing-action-arg :arg-key extra-key})))
+                          (walk-expr extra-expr)))
+                      (doseq [[k v] (apply dissoc opts (remove nil? [:act arg-key extra-key]))]
                         (validate-attr-entry! :button k v false)
                         (when (special-form? v) (walk-expr v)))
                       (doseq [b body] (walk-node b)))
@@ -742,6 +810,24 @@
                         (validate-attr-entry! :button k v false)
                         (when (special-form? v) (walk-expr v)))
                       (doseq [b body] (walk-node b)))
+
+                    :chp/input
+                    (let [[opts & body] args
+                          field-k (:field opts)
+                          spec (get-in schema [:inputs field-k])]
+                      (when-not (and (map? opts) spec (empty? body))
+                        (throw (ex-info (str "Undeclared or invalid input for view " view-name ": " field-k)
+                                        {:reason :undeclared-input :view view-name :field field-k})))
+                      (doseq [[k v] (dissoc opts :field)]
+                        (if (contains? #{:placeholder :value} k)
+                          (do
+                            (when-not (or (special-form? v) (scalar-attr-val? v))
+                              (throw (ex-info (str "Disallowed non-scalar value for input attribute " k)
+                                              {:reason :disallowed-attr-value :attr k})))
+                            (when (special-form? v) (walk-expr v)))
+                          (do
+                            (validate-attr-entry! :input k v false)
+                            (when (special-form? v) (walk-expr v))))))
 
                     (throw (ex-info (str "Unknown :chp directive: " op)
                                     {:reason :unknown-form :form op}))))
@@ -868,21 +954,42 @@
 (defn- lower-action-attrs-bounded!
   "Incrementally build and budget-charge the lowered Datastar click attribute
    so oversized dynamic arguments abort before allocating the full attribute."
-  [base-path token act arg charge-bytes! step!]
+  ([base-path token act arg charge-bytes! step!]
+   (lower-action-attrs-bounded! base-path token act arg nil nil charge-bytes! step!))
+  ([base-path token act arg extra-sig extra-val charge-bytes! step!]
+   (let [sb #?(:clj (StringBuilder. 96) :default (atom ""))
+         append-raw! (fn [^String s]
+                       (charge-bytes! (utf8-byte-length s))
+                       #?(:clj (.append ^StringBuilder sb s)
+                          :default (swap! sb str s)))]
+     (append-raw! "$act=")
+     (emit-js-attr-lit-bounded! sb (str act) charge-bytes! step!)
+     (when (some? arg)
+       (append-raw! "; $arg=")
+       (emit-js-attr-lit-bounded! sb (str arg) charge-bytes! step!))
+     (when (and extra-sig (some? extra-val))
+       (append-raw! (str "; $" extra-sig "="))
+       (emit-js-attr-lit-bounded! sb (str extra-val) charge-bytes! step!))
+     (append-raw! "; @post(")
+     (emit-js-attr-lit-bounded! sb (str base-path "/k/" token) charge-bytes! step!)
+     (append-raw! ")")
+     {"data-on:click" #?(:clj (.toString ^StringBuilder sb) :default @sb)})))
+
+(defn- lower-enter-action-attrs-bounded!
+  "Incrementally build and budget-charge a lowered Datastar Enter-key submission
+   handler for a host-lowered `:chp/input`."
+  [base-path token act charge-bytes! step!]
   (let [sb #?(:clj (StringBuilder. 96) :default (atom ""))
         append-raw! (fn [^String s]
                       (charge-bytes! (utf8-byte-length s))
                       #?(:clj (.append ^StringBuilder sb s)
                          :default (swap! sb str s)))]
-    (append-raw! "$act=")
+    (append-raw! "evt.key==='Enter' && ($act=")
     (emit-js-attr-lit-bounded! sb (str act) charge-bytes! step!)
-    (when (some? arg)
-      (append-raw! "; $arg=")
-      (emit-js-attr-lit-bounded! sb (str arg) charge-bytes! step!))
-    (append-raw! "; @post(")
+    (append-raw! ", @post(")
     (emit-js-attr-lit-bounded! sb (str base-path "/k/" token) charge-bytes! step!)
-    (append-raw! ")")
-    {"data-on:click" #?(:clj (.toString ^StringBuilder sb) :default @sb)}))
+    (append-raw! "))")
+    {"data-on:keydown" #?(:clj (.toString ^StringBuilder sb) :default @sb)}))
 
 (defn lower-action-attrs
   "Host-side lowering of a validated typed action/route into a Datastar click
@@ -1018,6 +1125,13 @@
                         {:reason :disallowed-helper-arg :helper hid})))
       (* (long (or a 0)) (long (or b 0))))
 
+    :eq
+    (let [[a b] args]
+      (when-not (and (scalar-str-arg? a) (scalar-str-arg? b))
+        (throw (ex-info ":eq requires scalar arguments"
+                        {:reason :disallowed-helper-arg :helper hid})))
+      (= a b))
+
     :str
     (do
       (doseq [a args]
@@ -1043,8 +1157,9 @@
 
 (defn- validate-evaluated-hiccup!
   "Enforce the exact same closed tag/attribute/value-type allowlist on evaluated
-   template output. Host-lowered `:button` nodes carry `:chp/host-lowered?`
-   metadata so templates can never forge raw `:button` or `data-on:*` attributes."
+   template output. Host-lowered interactive nodes (`:button`, `:input`,
+   `:select`, `:option`, `:textarea`) carry `:chp/host-lowered?` metadata so
+   templates can never forge raw interactive tags or `data-*`/`on*` attributes."
   [node]
   (cond
     (or (nil? node) (string? node) (number? node) (boolean? node))
@@ -1052,19 +1167,56 @@
 
     (vector? node)
     (let [tag (first node)
-          host-btn? (and (= :button tag) (true? (:chp/host-lowered? (meta node))))
+          host-lowered? (true? (:chp/host-lowered? (meta node)))
+          host-btn? (and (= :button tag) host-lowered?)
+          host-input? (and (= :input tag) host-lowered?)
+          host-select? (and (= :select tag) host-lowered?)
+          host-option? (and (= :option tag) host-lowered?)
+          host-textarea? (and (= :textarea tag) host-lowered?)
           maybe-attrs (second node)
           has-attrs? (map? maybe-attrs)
           children (if has-attrs? (drop 2 node) (rest node))]
-      (when-not (or host-btn? (contains? allowed-tags tag))
+      (when-not (or host-btn? host-input? host-select? host-option? host-textarea?
+                    (contains? allowed-tags tag))
         (throw (ex-info (str "Disallowed tag in evaluated output: " tag)
                         {:reason :disallowed-tag :tag tag})))
       (when has-attrs?
         (doseq [[k v] maybe-attrs]
-          (if (and host-btn? (or (= k :type) (= k "data-on:click")))
+          (cond
+            (and host-btn? (or (= k :type) (= k "data-on:click") (= k :onclick)))
             (when-not (string? v)
-              (throw (ex-info "Invalid host-lowered attribute value"
+              (throw (ex-info "Invalid host-lowered button attribute value"
                               {:reason :disallowed-attr-value :attr k})))
+
+            (and host-input? (or (= k :type)
+                                 (= k :placeholder)
+                                 (= k :value)
+                                 (= k :step)
+                                 (= k :min)
+                                 (= k "data-on:keydown")
+                                 (and (string? k) (str/starts-with? k "data-bind:"))))
+            (when-not (scalar-attr-val? v)
+              (throw (ex-info "Invalid host-lowered input attribute value"
+                              {:reason :disallowed-attr-value :attr k})))
+
+            (and host-select? (and (string? k) (str/starts-with? k "data-bind:")))
+            (when-not (scalar-attr-val? v)
+              (throw (ex-info "Invalid host-lowered select attribute value"
+                              {:reason :disallowed-attr-value :attr k})))
+
+            (and host-option? (= k :value))
+            (when-not (scalar-attr-val? v)
+              (throw (ex-info "Invalid host-lowered option attribute value"
+                              {:reason :disallowed-attr-value :attr k})))
+
+            (and host-textarea? (or (= k :rows)
+                                    (= k :placeholder)
+                                    (and (string? k) (str/starts-with? k "data-bind:"))))
+            (when-not (scalar-attr-val? v)
+              (throw (ex-info "Invalid host-lowered textarea attribute value"
+                              {:reason :disallowed-attr-value :attr k})))
+
+            :else
             (validate-attr-entry! tag k v true))))
       (doseq [c children] (validate-evaluated-hiccup! c)))
 
@@ -1078,12 +1230,15 @@
    and streaming HTML escaping (for all literals, context values, and helper
    results), then verifies evaluated output against the closed allowlist."
   ([compiled token context]
-   (eval-template compiled token context default-bounds))
-  ([{:keys [view-name ast]} token context bounds]
+   (eval-template compiled token context default-bounds {}))
+  ([compiled token context bounds]
+   (eval-template compiled token context bounds {}))
+  ([{:keys [view-name ast]} token context bounds render-opts]
    (let [eff-bounds (merge default-bounds bounds)
          max-steps (long (:max-eval-steps eff-bounds))
          max-out (long (:max-output-bytes eff-bounds))
          schema (get view-schemas view-name {:actions {} :routes #{}})
+         base-path (or (:base-path render-opts) "")
          steps (volatile! 0)
          produced-bytes (volatile! 0)
          step! (fn [n]
@@ -1097,7 +1252,25 @@
                            (when (> b max-out)
                              (throw (ex-info "Template evaluation exceeded max-output-bytes"
                                              {:reason :output-budget-exhausted
-                                              :max-output-bytes max-out})))))]
+                                              :max-output-bytes max-out})))))
+         check-typed-arg! (fn [act-k arg-key arg-type v]
+                            (case arg-type
+                              :string (when-not (string? v)
+                                        (throw (ex-info (str "Action " act-k " requires a string " arg-key)
+                                                        {:reason :disallowed-action-arg
+                                                         :act act-k
+                                                         :arg-key arg-key})))
+                              :integer (when-not (integer? v)
+                                         (throw (ex-info (str "Action " act-k " requires an integer " arg-key)
+                                                         {:reason :disallowed-action-arg
+                                                          :act act-k
+                                                          :arg-key arg-key})))
+                              (when-not (scalar-str-arg? v)
+                                (throw (ex-info (str "Action " act-k " requires a scalar " arg-key)
+                                                {:reason :disallowed-action-arg
+                                                 :act act-k
+                                                 :arg-key arg-key}))))
+                            v)]
      (letfn [(eval-expr [node env]
                (step! 1)
                (cond
@@ -1119,6 +1292,11 @@
                            (charge-bytes! rb)
                            (step! (quot rb 64))))
                        res)
+                     :chp/if
+                     (let [[test then else] args]
+                       (if (eval-expr test env)
+                         (eval-expr then env)
+                         (when else (eval-expr else env))))
                      (throw (ex-info (str "Unsupported expr form: " op)
                                      {:reason :invalid-expr :form op}))))
 
@@ -1197,28 +1375,26 @@
                      (let [[opts & body] args
                            act-k (:act opts)
                            spec (get-in schema [:actions act-k])
-                           raw-arg (eval-expr (get opts (:arg-key spec)) env)
-                           _ (case (:arg-type spec)
-                               :string (when-not (string? raw-arg)
-                                         (throw (ex-info (str "Action " act-k " requires a string " (:arg-key spec))
-                                                         {:reason :disallowed-action-arg
-                                                          :act act-k
-                                                          :arg-key (:arg-key spec)})))
-                               :integer (when-not (integer? raw-arg)
-                                          (throw (ex-info (str "Action " act-k " requires an integer " (:arg-key spec))
-                                                          {:reason :disallowed-action-arg
-                                                           :act act-k
-                                                           :arg-key (:arg-key spec)})))
-                               (when-not (scalar-str-arg? raw-arg)
-                                 (throw (ex-info (str "Action " act-k " requires a scalar " (:arg-key spec))
-                                                 {:reason :disallowed-action-arg
-                                                  :act act-k
-                                                  :arg-key (:arg-key spec)}))))
+                           arg-key (:arg-key spec)
+                           extra-sig (:extra-signal spec)
+                           extra-key (:key extra-sig)
+                           raw-arg (when arg-key
+                                     (check-typed-arg! act-k arg-key (:arg-type spec)
+                                                       (eval-expr (get opts arg-key) env)))
+                           extra-val (when extra-key
+                                       (check-typed-arg! act-k extra-key (:type extra-sig)
+                                                         (eval-expr (get opts extra-key) env)))
                            extra-attrs (into {}
                                              (map (fn [[k v]] [k (eval-attr-val :button k v env)]))
-                                             (dissoc opts :act (:arg-key spec)))
+                                             (apply dissoc opts (remove nil? [:act arg-key extra-key])))
+                           eff-act (get-in render-opts [:action-overrides act-k] (:act spec))
                            _ (charge-bytes! 24)
-                           lowered (lower-action-attrs-bounded! "" token (:act spec) raw-arg charge-bytes! step!)
+                           lowered (if-let [client-fn (:client-fn spec)]
+                                     (do (charge-bytes! (utf8-byte-length client-fn))
+                                         {:onclick client-fn})
+                                     (lower-action-attrs-bounded! base-path token eff-act raw-arg
+                                                                  (:signal extra-sig) extra-val
+                                                                  charge-bytes! step!))
                            attrs (merge {:type "button"} extra-attrs lowered)
                            children (vec (mapcat #(eval-node % env) body))]
                        [(with-meta (into [:button attrs] children) {:chp/host-lowered? true})])
@@ -1229,11 +1405,60 @@
                            extra-attrs (into {}
                                              (map (fn [[k v]] [k (eval-attr-val :button k v env)]))
                                              (dissoc opts :to))
+                           eff-act (or (:route-act render-opts) "nav")
+                           eff-target (get-in render-opts [:route-overrides to] (name to))
                            _ (charge-bytes! 24)
-                           lowered (lower-action-attrs-bounded! "" token "nav" (name to) charge-bytes! step!)
+                           lowered (lower-action-attrs-bounded! base-path token eff-act eff-target charge-bytes! step!)
                            attrs (merge {:type "button"} extra-attrs lowered)
                            children (vec (mapcat #(eval-node % env) body))]
                        [(with-meta (into [:button attrs] children) {:chp/host-lowered? true})])
+
+                     :chp/input
+                     (let [[opts] args
+                           field-k (:field opts)
+                           spec (get-in schema [:inputs field-k])
+                           control-tag (or (:tag spec) :input)
+                           extra-attrs (into {}
+                                             (map (fn [[k v]]
+                                                    (if (contains? #{:placeholder :value} k)
+                                                      (let [ev (if (special-form? v) (eval-expr v env) v)]
+                                                        (when-not (scalar-attr-val? ev)
+                                                          (throw (ex-info (str "Disallowed non-scalar value for input attribute " k)
+                                                                          {:reason :disallowed-attr-value :attr k})))
+                                                        [k (when (some? ev)
+                                                             (charge-bytes! (+ (utf8-byte-length (name k)) 4))
+                                                             (if (string? ev)
+                                                               (escape-html-bounded! ev charge-bytes! step!)
+                                                               (do (charge-bytes! (scalar-utf8-bytes ev)) ev)))])
+                                                      [k (eval-attr-val control-tag k v env)])))
+                                             (dissoc opts :field))
+                           _ (charge-bytes! 32)
+                           bind-attr {(str "data-bind:" (:bind spec)) ""}]
+                       (case control-tag
+                         :select
+                         (let [attrs (merge extra-attrs bind-attr)
+                               opt-nodes (mapv (fn [[val-s label-s]]
+                                                 (charge-bytes! (+ 24 (utf8-byte-length val-s) (utf8-byte-length label-s)))
+                                                 (with-meta [:option {:value (escape-html-bounded! val-s charge-bytes! step!)}
+                                                             (escape-html-bounded! label-s charge-bytes! step!)]
+                                                   {:chp/host-lowered? true}))
+                                               (:options spec))]
+                           [(with-meta (into [:select attrs] opt-nodes) {:chp/host-lowered? true})])
+
+                         :textarea
+                         (let [attrs (merge (when-let [r (:rows spec)] {:rows r})
+                                            extra-attrs
+                                            bind-attr)]
+                           [(with-meta [:textarea attrs] {:chp/host-lowered? true})])
+
+                         (let [submit-attr (when-let [s-act (:submit-act spec)]
+                                             (lower-enter-action-attrs-bounded! base-path token s-act charge-bytes! step!))
+                               attrs (merge {:type (:type spec)}
+                                            (select-keys spec [:step :min])
+                                            extra-attrs
+                                            bind-attr
+                                            submit-attr)]
+                           [(with-meta [:input attrs] {:chp/host-lowered? true})])))
 
                      (throw (ex-info (str "Unknown :chp form: " op)
                                      {:reason :unknown-form :form op}))))
@@ -1575,40 +1800,42 @@
   "Strictly pure view renderer (zero I/O, zero atom derefs, zero stream writes).
    Expects an immutable `prepared-env` captured via `snapshot-render-env` on the
    owner turn. Returns `{:hiccup <hiccup> :diagnostics [<diag> ...]}`."
-  [prepared-env snap view-name token context]
-  (when (and prepared-env (not (map? (:ready prepared-env))))
-    (throw (ex-info "render-view requires an immutable prepared-env snapshot (not a live mutable render-env)"
-                    {:reason :mutable-render-env})))
-  (let [winner (get-in snap [:view-winners view-name])
-        ready-entry (get-in prepared-env [:ready view-name])
-        abi (:abi prepared-env)
-        bounds (or (:bounds prepared-env) default-bounds)]
-    (cond
-      (or (nil? winner) (= :withdraw (:op winner)))
-      {:hiccup (view-error-hiccup view-name)
-       :diagnostics [{:kind :chp/view-not-active :view view-name}]}
+  ([prepared-env snap view-name token context]
+   (render-view prepared-env snap view-name token context {}))
+  ([prepared-env snap view-name token context render-opts]
+   (when (and prepared-env (not (map? (:ready prepared-env))))
+     (throw (ex-info "render-view requires an immutable prepared-env snapshot (not a live mutable render-env)"
+                     {:reason :mutable-render-env})))
+   (let [winner (get-in snap [:view-winners view-name])
+         ready-entry (get-in prepared-env [:ready view-name])
+         abi (:abi prepared-env)
+         bounds (or (:bounds prepared-env) default-bounds)]
+     (cond
+       (or (nil? winner) (= :withdraw (:op winner)))
+       {:hiccup (view-error-hiccup view-name)
+        :diagnostics [{:kind :chp/view-not-active :view view-name}]}
 
-      (not (and ready-entry
-                (= (:id winner) (:event-id ready-entry))
-                (= abi (:abi ready-entry))))
-      {:hiccup (view-error-hiccup view-name)
-       :diagnostics [{:kind :chp/view-not-ready
-                      :view view-name
-                      :event-id (:id winner)
-                      :address (:address winner)}]}
+       (not (and ready-entry
+                 (= (:id winner) (:event-id ready-entry))
+                 (= abi (:abi ready-entry))))
+       {:hiccup (view-error-hiccup view-name)
+        :diagnostics [{:kind :chp/view-not-ready
+                       :view view-name
+                       :event-id (:id winner)
+                       :address (:address winner)}]}
 
-      :else
-      (try
-        (let [hiccup (eval-template (:compiled ready-entry) token context bounds)
-              _ (render-hiccup-bounded hiccup (:max-output-bytes bounds))]
-          {:hiccup hiccup :diagnostics []})
-        (catch #?(:clj Throwable :default :default) t
-          {:hiccup (view-error-hiccup view-name)
-           :diagnostics [{:kind :chp/render-error
-                          :view view-name
-                          :event-id (:id winner)
-                          :reason (:reason (ex-data t))
-                          :message (.getMessage t)}]})))))
+       :else
+       (try
+         (let [hiccup (eval-template (:compiled ready-entry) token context bounds render-opts)
+               _ (render-hiccup-bounded hiccup (:max-output-bytes bounds))]
+           {:hiccup hiccup :diagnostics []})
+         (catch #?(:clj Throwable :default :default) t
+           {:hiccup (view-error-hiccup view-name)
+            :diagnostics [{:kind :chp/render-error
+                           :view view-name
+                           :event-id (:id winner)
+                           :reason (:reason (ex-data t))
+                           :message (.getMessage t)}]}))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Packaged Baseline Defaults Loader

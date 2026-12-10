@@ -1,0 +1,32 @@
+[:div {:class "panel cart-panel"}
+ [:h2 "Your Basket"]
+ [:chp/if [:chp/call :empty? [:chp/get :lines]]
+  [:div
+   [:p "Your basket is currently empty. Explore our slow-fermented sourdoughs, heritage grains, and Da Lat subscriptions."]
+   [:chp/route {:to :catalog :class "btn btn-primary"} "Browse Offerings"]]
+  [:div
+   [:chp/for [item [:chp/get :lines]]
+    [:div {:class "cart-row"}
+     [:div
+      [:chp/action {:act :item :slug [:chp/get :item :slug] :class "cart-item-link"}
+       [:chp/get :item :name]]
+      [:div {:class "price-vnd"}
+       [:chp/call :str [:chp/get :item :unit] " · "
+        [:chp/call :format-algo [:chp/get :item :price-microalgo]] " each"]]]
+     [:div {:class "qty-controls"}
+      [:chp/action {:act :dec :slug [:chp/get :item :slug] :class "btn btn-outline btn-sm"} "-"]
+      [:span [:chp/get :item :qty]]
+      [:chp/action {:act :add :slug [:chp/get :item :slug] :class "btn btn-outline btn-sm"} "+"]
+      [:chp/action {:act :remove :slug [:chp/get :item :slug] :class "btn btn-danger btn-sm"} "Remove"]]]]
+   [:div {:class "cart-total-row"}
+    [:strong "Total"]
+    [:div {:class "cart-total-prices"}
+     [:div {:class "price-algo cart-total-algo"}
+      [:chp/call :format-algo [:chp/get :total-algo]]]
+     [:chp/when [:chp/call :pos? [:chp/call :long [:chp/get :total-vnd]]]
+      [:div {:class "price-vnd"}
+       [:chp/call :str "~" [:chp/call :format-price-vnd [:chp/get :total-vnd]]]]]]]
+   [:div {:class "cart-checkout-row"}
+    [:chp/if [:chp/get :logged-in?]
+     [:chp/action {:act :buy :class "btn btn-primary"} "Buy"]
+     [:chp/action {:act :open-login :class "btn btn-primary"} "Buy"]]]]]]

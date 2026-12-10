@@ -1,0 +1,53 @@
+[:div {:class "panel"}
+ [:div {:class "admin-panel-header"}
+  [:h2 {:class "admin-panel-title"} "Customer Orders"]
+  [:chp/when [:chp/get :show-filters?]
+   [:div {:class "category-pills"}
+    [:chp/action {:act :filter-status
+                  :status ""
+                  :class [:chp/if [:chp/call :blank? [:chp/get :status-filter]] "pill active" "pill"]}
+     [:chp/call :str "All (" [:chp/get :all-count] ")"]]
+    [:chp/for [s [:chp/get :statuses]]
+     [:chp/action {:act :filter-status
+                   :status [:chp/get :s]
+                   :class [:chp/if [:chp/call :eq [:chp/get :s] [:chp/get :status-filter]] "pill active" "pill"]}
+      [:chp/get :s]]]]]]
+ [:chp/if [:chp/call :empty? [:chp/get :orders]]
+  [:p "No orders yet."]
+  [:div {:class "table-wrap"}
+   [:table
+    [:thead
+     [:tr
+      [:th "Order"] [:th "Customer Wallet"] [:th "Recipient & Da Lat Delivery"]
+      [:th "Items"] [:th "Total"] [:th "Status & Actions"]]]
+    [:tbody
+     [:chp/for [o [:chp/get :orders]]
+      [:tr
+       [:td
+        [:strong [:chp/get :o :id]]
+        [:br]
+        [:span {:class "mono price-vnd"} [:chp/call :str "TX: " [:chp/get :o :short-tx-id]]]]
+       [:td {:class "mono"} [:chp/get :o :short-wallet]]
+       [:td
+        [:strong [:chp/get :o :recipient]]
+        [:chp/call :str " (" [:chp/get :o :phone] ")"]
+        [:br]
+        [:chp/get :o :delivery-area]
+        [:chp/when [:chp/call :not-blank? [:chp/get :o :delivery-address]]
+         [:br]
+         [:span {:class "price-vnd"} [:chp/get :o :delivery-address]]]
+        [:chp/when [:chp/call :not-blank? [:chp/get :o :notes]]
+         [:br]
+         [:em [:chp/call :str "Note: " [:chp/get :o :notes]]]]]
+       [:td [:chp/get :o :items-summary]]
+       [:td [:strong [:chp/call :format-algo [:chp/get :o :total-microalgo]]]]
+       [:td
+        [:span {:class [:chp/call :str "status-chip " [:chp/get :o :status]]}
+         [:chp/get :o :status]]
+        [:div {:class "admin-status-actions"}
+         [:chp/for [nxt [:chp/get :o :next-statuses]]
+          [:chp/action {:act :update-status
+                        :order-id [:chp/get :o :id]
+                        :status [:chp/get :nxt]
+                        :class "btn btn-outline btn-sm"}
+           [:chp/get :nxt]]]]]]]]]]]]

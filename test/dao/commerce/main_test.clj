@@ -139,10 +139,12 @@
     (let [stub-verifier (fn [provider tok]
                           (cond
                             (and (= provider "google") (= tok "valid-google-customer-token"))
-                            {:provider "google" :name "Minh Tran" :email "minh@example.com"}
+                            {:provider "google" :name "Minh Tran" :email "minh@example.com"
+                             :photo "https://example.com/minh.jpg"}
 
                             (and (= provider "facebook") (= tok "valid-fb-admin-token"))
-                            {:provider "facebook" :name "Sonny Admin" :email "admin@dao.commerce"}
+                            {:provider "facebook" :name "Sonny Admin" :email "admin@dao.commerce"
+                             :photo "https://example.com/sonny.jpg"}
 
                             :else
                             (throw (ex-info "Invalid OAuth token"
@@ -201,6 +203,8 @@
                   (is (str/includes? cust-frame ">Logout<"))
                   (is (not (str/includes? cust-frame ">Login<")))
                   (is (str/includes? cust-frame "Google · Minh Tran"))
+                  (is (str/includes? cust-frame "class=\"avatar\""))
+                  (is (str/includes? cust-frame "src=\"https://example.com/minh.jpg\""))
                   (is (str/includes? cust-frame "Order History"))
                   (is (not (str/includes? cust-frame "View Order History")))
                   (is (not (str/includes? cust-frame "Open Basket")))
@@ -253,6 +257,7 @@
                           (is (str/includes? admin-frame "Manage Orders"))
                           (is (str/includes? admin-frame "Manage Catalog"))
                           (is (str/includes? admin-frame ">Logout<"))
+                          (is (str/includes? admin-frame "src=\"https://example.com/sonny.jpg\""))
 
                           ;; 4. Admin can execute reactive stock batch directly from storefront
                           (boundary-request! shop-boundary
@@ -476,8 +481,8 @@
                 (step! 52)
                 (let [item-from-cart (peek @sub-resp)
                       tok2b (extract-token item-from-cart)]
-                  (is (str/includes? item-from-cart "&larr; Back to Basket"))
-                  (is (not (str/includes? item-from-cart "&larr; Back to Shop")))
+                  (is (str/includes? item-from-cart "← Back to Basket"))
+                  (is (not (str/includes? item-from-cart "← Back to Shop")))
                   (is (not (str/includes? item-from-cart "Go to Checkout")))
                   (is (str/includes? item-from-cart "$act='nav'; $arg='cart'"))
                   (boundary-request! shop-boundary {:method :post :path (str "/k/" tok2b)

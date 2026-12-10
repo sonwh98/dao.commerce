@@ -277,6 +277,12 @@
              (if logged-in?
                [[:span {:class (str "role-badge role-" (name role))} (esc role-label)]
                 [:span {:class "wallet-pill" :title (esc (or wallet (:email auth) ""))}
+                 (when-not (str/blank? (str (:photo auth)))
+                   [:img {:class "avatar"
+                          :src (esc (:photo auth))
+                          :alt "Profile photo"
+                          :referrerpolicy "no-referrer"
+                          :onerror "this.style.display='none'"}])
                  (str "&#9679; " (esc (user-identity-label wallet auth)))]
                 [:button {:type "button"
                           :class "btn btn-outline btn-sm"
@@ -694,6 +700,44 @@
                     (post-action-attrs base-path token cancel-act cancel-arg))
      "Cancel"]]])
 
+(defn- catalog-view-context
+  "Strictly pre-filtered storefront-safe context for the `catalog` `.chp` view."
+  [snap category search]
+  (let [available (:available snap)
+        q-low (str/lower-case (str/trim (str search)))
+        shown (->> available
+                   (filter (fn [p]
+                             (and (or (str/blank? (str category)) (= category (:category p)))
+                                  (or (str/blank? q-low)
+                                      (str/includes? (str/lower-case (str (:name p))) q-low)
+                                      (str/includes? (str/lower-case (str (:description p))) q-low)
+                                      (str/includes? (str/lower-case (str (:ingredients p))) q-low)
+                                      (str/includes? (str/lower-case (str (:kind p))) q-low)))))
+                   (mapv #(select-keys % [:slug :name :kind :category :unit :description
+                                          :fulfillment :image :price-microalgo :price-vnd :stock])))]
+    {:categories (vec (:categories snap))
+     :category (str (or category ""))
+     :search (str (or search ""))
+     :products shown}))
+
+(defn- item-detail-view-context
+  "Strictly pre-filtered storefront-safe context for the `item-detail` `.chp` view."
+  [snap selected item-from]
+  (let [p (get-in snap [:by-slug selected])]
+    {:from-cart? (= item-from "cart")
+     :product (when p
+                (select-keys p [:slug :name :kind :category :unit :description
+                                :ingredients :fulfillment :image :price-microalgo :price-vnd :stock]))}))
+
+(defn- cart-view-context
+  "Strictly pre-filtered storefront-safe context for the `cart` `.chp` view."
+  [config wallet auth summary]
+  {:logged-in? (not= :guest (user-role-config config wallet auth))
+   :lines (mapv #(select-keys % [:slug :name :unit :qty :price-microalgo])
+                (or (:lines summary) []))
+   :total-algo (long (or (:total-algo summary) 0))
+   :total-vnd (long (or (:total-vnd summary) 0))})
+
 (defn- orders-view-context
   "Strictly pre-filtered customer-safe context for the `orders` `.chp` view."
   [config snap wallet auth]
@@ -723,6 +767,57 @@
     {:logged-in? logged-in?
      :order order}))
 
+(def ^:private standalone-admin-render-opts
+  {:base-path "/admin"
+   :route-act "tab"
+   :route-overrides {:admin-add-product "add-product"
+                     :admin-products "products"}
+   :action-overrides {:update-status "update-order-status"
+                      :add-stock "add-stock"
+                      :toggle-product "toggle-product"
+                      :publish-product "add-product"}})
+
+(defn- admin-orders-view-context
+  "Strictly pre-filtered admin-safe context for the `admin-orders` `.chp` view."
+  [snap status-filter show-filters?]
+  (let [all-orders (:orders snap)
+        filtered (if (str/blank? (str status-filter))
+                   all-orders
+                   (vec (filter #(= status-filter (:status %)) all-orders)))]
+    {:show-filters? (boolean show-filters?)
+     :all-count (count all-orders)
+     :status-filter (str (or status-filter ""))
+     :statuses (vec streams/valid-order-statuses)
+     :orders (mapv (fn [o]
+                     {:id (:id o)
+                      :short-tx-id (streams/short-wallet (:tx-id o))
+                      :short-wallet (streams/short-wallet (:wallet o))
+                      :recipient (str (or (:recipient o) ""))
+                      :phone (str (or (:phone o) ""))
+                      :delivery-area (str (or (:delivery-area o) ""))
+                      :delivery-address (str (or (:delivery-address o) ""))
+                      :notes (str (or (:notes o) ""))
+                      :items-summary (str/join ", " (map #(str (:qty %) "x " (:name %)) (:items o)))
+                      :total-microalgo (long (or (:total-microalgo o) 0))
+                      :status (str (or (:status o) ""))
+                      :next-statuses (vec (remove #(= % (:status o)) ["baking" "in-transit" "delivered"]))})
+                   filtered)}))
+
+(defn- admin-products-view-context
+  "Strictly pre-filtered admin-safe context for the `admin-products` `.chp` view."
+  [snap]
+  {:products (mapv #(select-keys % [:slug :name :unit :kind :category
+                                    :price-microalgo :price-vnd :stock :available?])
+                   (:products snap))})
+
+(defn- render-catalog-page
+  [prepared-env chp-enabled? mat snap token model]
+  (if chp-enabled?
+    (let [ctx (catalog-view-context snap (:category model) (:search model))
+          res (chp/render-view prepared-env snap "catalog" token ctx)]
+      {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+    {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []}))
+
 (defn shop-body-hiccup-detailed
   "Pure Hiccup projection of the storefront from the stream materializer + vm-out model.
    Uses the immutable `prepared-render-env` snapshot captured on the owner turn.
@@ -742,32 +837,51 @@
                  (esc (:flash-msg model))])
         {:keys [page-content diagnostics]}
         (case page
-          "item" {:page-content [(item-page-hiccup snap token model)] :diagnostics []}
-          "cart" {:page-content [(cart-page-hiccup config token model summary)] :diagnostics []}
+          "item" (if chp-enabled?
+                   (let [ctx (item-detail-view-context snap (:selected model) (:item-from model))
+                         res (chp/render-view prepared-env snap "item-detail" token ctx)]
+                     {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                   {:page-content [(item-page-hiccup snap token model)] :diagnostics []})
+          "cart" (if chp-enabled?
+                   (let [ctx (cart-view-context config (:wallet model) (:auth model) summary)
+                         res (chp/render-view prepared-env snap "cart" token ctx)]
+                     {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                   {:page-content [(cart-page-hiccup config token model summary)] :diagnostics []})
           "orders" (if (not= role :guest)
                      (if chp-enabled?
                        (let [ctx (orders-view-context config snap (:wallet model) (:auth model))
                              res (chp/render-view prepared-env snap "orders" token ctx)]
                          {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
                        {:page-content [(orders-page-hiccup config snap token model)] :diagnostics []})
-                     {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+                     (render-catalog-page prepared-env chp-enabled? mat snap token model))
           "order" (if (not= role :guest)
                     (if chp-enabled?
                       (let [ctx (order-detail-view-context config snap (:wallet model) (:auth model) (:selected model))
                             res (chp/render-view prepared-env snap "order-detail" token ctx)]
                         {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
                       {:page-content [(order-detail-page-hiccup config snap token model)] :diagnostics []})
-                    {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+                    (render-catalog-page prepared-env chp-enabled? mat snap token model))
           "admin-orders" (if (= role :admin)
-                           {:page-content [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")] :diagnostics []}
-                           {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+                           (if chp-enabled?
+                             (let [ctx (admin-orders-view-context snap "" false)
+                                   res (chp/render-view prepared-env snap "admin-orders" token ctx)]
+                               {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                             {:page-content [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")] :diagnostics []})
+                           (render-catalog-page prepared-env chp-enabled? mat snap token model))
           "admin-products" (if (= role :admin)
-                             {:page-content [(admin-products-panel-hiccup snap "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")] :diagnostics []}
-                             {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
+                             (if chp-enabled?
+                               (let [ctx (admin-products-view-context snap)
+                                     res (chp/render-view prepared-env snap "admin-products" token ctx)]
+                                 {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                               {:page-content [(admin-products-panel-hiccup snap "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")] :diagnostics []})
+                             (render-catalog-page prepared-env chp-enabled? mat snap token model))
           "admin-add-product" (if (= role :admin)
-                                {:page-content [(admin-add-product-panel-hiccup "" token "admin-add-product" "nav" "admin-products")] :diagnostics []}
-                                {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})
-          {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []})]
+                                (if chp-enabled?
+                                  (let [res (chp/render-view prepared-env snap "admin-add-product" token {})]
+                                    {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
+                                  {:page-content [(admin-add-product-panel-hiccup "" token "admin-add-product" "nav" "admin-products")] :diagnostics []})
+                                (render-catalog-page prepared-env chp-enabled? mat snap token model))
+          (render-catalog-page prepared-env chp-enabled? mat snap token model))]
     {:hiccup
      (into [:div {:id "dao-commerce-app"
                   :data-token (esc token)
@@ -874,6 +988,8 @@
   [st token model]
   (let [snap (catalog-view/snapshot (:catalog-view st))
         config (:config st)
+        prepared-env (when (:prepared-render-env st) @(:prepared-render-env st))
+        chp-enabled? (true? (:chp-enabled? config))
         wallet (:wallet model)
         authed? (admin-authorized-config? config wallet)
         tab (or (:tab model) "orders")
@@ -917,9 +1033,22 @@
                      [:div {:class "stat-label"} "Algorand Volume"]
                      [:div {:class "stat-value"} (esc (streams/format-algo total-rev))]]]
                    (case tab
-                     "products" (admin-products-panel-hiccup snap "/admin" token "tab" "add-product" "add-stock" "toggle-product")
-                     "add-product" (admin-add-product-panel-hiccup "/admin" token "add-product" "tab" "products")
-                     (admin-orders-panel-hiccup snap "/admin" token (:status-filter model) "update-order-status"))]))]
+                     "products"
+                     (if chp-enabled?
+                       (:hiccup (chp/render-view prepared-env snap "admin-products" token
+                                                 (admin-products-view-context snap)
+                                                 standalone-admin-render-opts))
+                       (admin-products-panel-hiccup snap "/admin" token "tab" "add-product" "add-stock" "toggle-product"))
+                     "add-product"
+                     (if chp-enabled?
+                       (:hiccup (chp/render-view prepared-env snap "admin-add-product" token {}
+                                                 standalone-admin-render-opts))
+                       (admin-add-product-panel-hiccup "/admin" token "add-product" "tab" "products"))
+                     (if chp-enabled?
+                       (:hiccup (chp/render-view prepared-env snap "admin-orders" token
+                                                 (admin-orders-view-context snap (:status-filter model) true)
+                                                 standalone-admin-render-opts))
+                       (admin-orders-panel-hiccup snap "/admin" token (:status-filter model) "update-order-status")))]))]
     (into [:div {:id "dao-commerce-admin"
                  :data-token (esc token)
                  :data-wallet-challenge (esc (str "dao.commerce:wallet-login:" token))
