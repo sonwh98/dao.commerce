@@ -2,7 +2,7 @@
  [:h2 "Add Product or Service"]
  [:p {:class "admin-add-subtitle"}
   "New items transact directly into " [:strong "dao.space"] " + " [:strong "dao.jing"]
-  " and appear immediately on the dao.commerce storefront."]
+  " and appear immediately on the " [:chp/get :app-name] " storefront."]
  [:div {:class "form-grid"}
   [:div {:class "form-field"}
    [:label {:for "p-name"} "Name *"]

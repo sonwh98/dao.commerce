@@ -98,11 +98,12 @@
    - `dao.space` + `dao.jing` indexer & verified `HEAD` pipeline (`:mem` or `:dht`)
    - stream-native Hiccup/`ikota` view materializer pipeline
    - content-addressed `.chp` render environment & packaged baseline seeding"
-  [{:keys [mode dht-opts seed-products merchant-wallet admin-wallets admin-emails
+  [{:keys [app-name mode dht-opts seed-products merchant-wallet admin-wallets admin-emails
            network google-client-id facebook-app-id
            chp-defaults-manifest chp-bounds chp-auth-token chp-auth-origin
            chp-principals chp-max-cache-entries chp-enabled?]
-    :or {mode :mem
+    :or {app-name "Flourish"
+         mode :mem
          seed-products streams/seed-products
          network "testnet"
          merchant-wallet "DAOCOMMERCE7777777777777777777777777777777777777777777777A"
@@ -119,6 +120,8 @@
         _ (if-let [recovered (indexer/recovered-datoms idx)]
             (streams/restore-domain-streams! s recovered)
             (streams/seed-domain-streams! s {:products seed-products}))
+        norm-app-name (let [n (some-> app-name str str/trim)]
+                        (if (str/blank? n) "Flourish" n))
         norm-emails (->> admin-emails
                          (map #(str/lower-case (str/trim (str %))))
                          (remove str/blank?)
@@ -134,7 +137,8 @@
                :prepared-render-env (atom (chp/snapshot-render-env render-env))
                :chp-clock-floor (atom 0)
                :chp-event-eids (atom {})
-               :config {:network network
+               :config {:app-name norm-app-name
+                        :network network
                         :merchant-wallet merchant-wallet
                         :admin-wallets (set admin-wallets)
                         :admin-emails norm-emails

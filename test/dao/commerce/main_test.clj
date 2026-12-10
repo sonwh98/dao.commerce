@@ -348,7 +348,9 @@
           (let [html (second @begin-resp)
                 tok0 (extract-token html)]
             (is (some? tok0))
-            (is (str/includes? html "dao.commerce"))
+            (is (str/includes? html "Flourish"))
+            (is (some? (re-find #"Powered by\s+<a href=\"https://datom\.world\"" html)))
+            (is (str/includes? html "<strong>Datom.world</strong></a>"))
             (is (str/includes? html "12 left"))
             (let [sub-resp (boundary-request! shop-boundary {:method :get :path (str "/s/" tok0)})]
               (step! 30)
@@ -918,3 +920,52 @@
         (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome norm)))
         (is (= :dao.stream.flow/ok (:dao.stream.flow/outcome valid)))
         (is (= code-ir ir))))))
+
+(deftest configurable-app-name-and-datom-world-footer-test
+  (testing "storefront and admin default to Flourish with Powered by Datom.world link, and honor custom :app-name"
+    (let [default-site (main/assemble-site {:store-opts {:mode :mem}})
+          custom-site (main/assemble-site {:store-opts {:mode :mem :app-name "Highland Roasters"}})]
+      (try
+        ;; Default app-name = Flourish
+        (let [shop-b (get-in default-site [:shop :boundary])
+              admin-b (get-in default-site [:admin :boundary])
+              step! (:step! default-site)
+              shop-resp (boundary-request! shop-b {:method :get :path "/"})
+              admin-resp (boundary-request! admin-b {:method :get :path "/"})]
+          (step! 10)
+          (step! 20)
+          (let [shop-html (second @shop-resp)
+                admin-html (second @admin-resp)]
+            (is (str/includes? shop-html "<title>Flourish — Baked by Generations | Da Lat Online Bakery</title>"))
+            (is (str/includes? shop-html "Flourish Online Bakery"))
+            (is (str/includes? shop-html "Sign in to Flourish"))
+            (is (str/includes? shop-html "alt=\"Flourish — Baked by Generations\""))
+            (is (some? (re-find #"Powered by\s+<a href=\"https://datom\.world\" target=\"_blank\" rel=\"noopener noreferrer\"><strong>Datom\.world</strong></a>" shop-html)))
+            (is (str/includes? admin-html "<title>Flourish Studio — Merchant Backend</title>"))
+            (is (str/includes? admin-html "Flourish Merchant Backend"))
+            (is (str/includes? admin-html "publish products or services to the Flourish storefront."))))
+
+        ;; Custom app-name = Highland Roasters
+        (let [shop-b (get-in custom-site [:shop :boundary])
+              admin-b (get-in custom-site [:admin :boundary])
+              step! (:step! custom-site)
+              shop-resp (boundary-request! shop-b {:method :get :path "/"})
+              admin-resp (boundary-request! admin-b {:method :get :path "/"})]
+          (step! 10)
+          (step! 20)
+          (let [shop-html (second @shop-resp)
+                admin-html (second @admin-resp)]
+            (is (str/includes? shop-html "<title>Highland Roasters — Baked by Generations | Da Lat Online Bakery</title>"))
+            (is (str/includes? shop-html "Highland Roasters Online Bakery"))
+            (is (str/includes? shop-html "Sign in to Highland Roasters"))
+            (is (str/includes? shop-html "alt=\"Highland Roasters — Baked by Generations\""))
+            (is (str/includes? shop-html "<strong>Highland Roasters — Baked by Generations</strong>"))
+            (is (some? (re-find #"Powered by\s+<a href=\"https://datom\.world\" target=\"_blank\" rel=\"noopener noreferrer\"><strong>Datom\.world</strong></a>" shop-html)))
+            (is (not (str/includes? shop-html ">Flourish<")))
+            (is (str/includes? admin-html "<title>Highland Roasters Studio — Merchant Backend</title>"))
+            (is (str/includes? admin-html "Highland Roasters Merchant Backend"))
+            (is (str/includes? admin-html "Highland Roasters Studio"))
+            (is (str/includes? admin-html "publish products or services to the Highland Roasters storefront."))))
+        (finally
+          ((:stop! default-site))
+          ((:stop! custom-site)))))))

@@ -328,13 +328,13 @@
                {:program (program/make-shop-program effect-secret)
                 :begin-fn #(view/shop-begin st %)
                 :project-fn shop-project-adapter
-                :subscribe-expired-fn #(view/expired-sse "dao-commerce-app" "/")
+                :subscribe-expired-fn #(view/expired-sse "dao-commerce-app" "/" (get-in st [:config :app-name]))
                 :timing timing})
         admin (assemble-app
                 {:program (program/make-admin-program effect-secret)
                  :begin-fn #(view/admin-begin st %)
                  :project-fn #(view/admin-project st %1 %2)
-                 :subscribe-expired-fn #(view/expired-sse "dao-commerce-admin" "/admin")
+                 :subscribe-expired-fn #(view/expired-sse "dao-commerce-admin" "/admin" (get-in st [:config :app-name]))
                  :timing timing})
         fx (effects/make-effects (cond-> {:shop-driver (:driver shop)
                                           :admin-driver (:driver admin)
@@ -406,6 +406,9 @@
                 :network (or (System/getenv "DAO_COMMERCE_ALGO_NETWORK") "testnet")
                 :admin-wallets admin-set
                 :admin-emails admin-emails}
+         (not (str/blank? (System/getenv "DAO_COMMERCE_APP_NAME")))
+         (assoc :app-name (str/trim (System/getenv "DAO_COMMERCE_APP_NAME")))
+
          (System/getenv "DAO_COMMERCE_MERCHANT_WALLET")
          (assoc :merchant-wallet (System/getenv "DAO_COMMERCE_MERCHANT_WALLET"))
 
@@ -484,7 +487,8 @@
            host (or (System/getenv "HOST") "0.0.0.0")
            asset-root (or (System/getenv "ASSET_ROOT") default-asset-root)
            site (start! {:port port :host host :asset-root asset-root})]
-       (println (str "dao.commerce listening on http://localhost:" (:port site)
+       (println (str (get-in site [:store :config :app-name] "Flourish")
+                     " listening on http://localhost:" (:port site)
                      " (storefront: / | merchant backend: /admin)"))
        (.addShutdownHook (Runtime/getRuntime)
                          (Thread. (fn [] ((:stop! site)))))

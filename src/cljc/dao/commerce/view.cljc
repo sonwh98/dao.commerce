@@ -31,14 +31,23 @@
          one-line (str/replace html #"\r?\n" " ")]
      (str "event: datastar-patch-elements\ndata: elements " one-line "\n\n"))))
 
+(defn- app-name
+  [config]
+  (let [n (some-> (:app-name config) str str/trim)]
+    (if (str/blank? n) "Flourish" n)))
+
 (defn expired-sse
-  [app-id reload-href]
-  (sse-patch
-    [:div {:id (esc app-id) :class "container"}
-     [:div {:class "panel"}
-      [:h2 "Session refreshed"]
-      [:p "Your dao.commerce session has timed out. Reload to reconnect with the bakery."]
-      [:a {:class "btn btn-primary" :href (esc reload-href)} "Return to dao.commerce"]]]))
+  ([app-id reload-href]
+   (expired-sse app-id reload-href "Flourish"))
+  ([app-id reload-href store-name]
+   (let [sname (let [n (some-> store-name str str/trim)]
+                 (if (str/blank? n) "Flourish" n))]
+     (sse-patch
+       [:div {:id (esc app-id) :class "container"}
+        [:div {:class "panel"}
+         [:h2 "Session refreshed"]
+         [:p (str "Your " (esc sname) " session has timed out. Reload to reconnect with the bakery.")]
+         [:a {:class "btn btn-primary" :href (esc reload-href)} (str "Return to " (esc sname))]]]))))
 
 ;; ---------------------------------------------------------------------------
 ;; Pure Role & Identity Helpers (from config + vm-out model only)
@@ -119,7 +128,7 @@
         "}}")])
 
 (defn- login-modal-hiccup
-  []
+  [store-name]
   [:div {:id "login-modal"
          :class "modal-backdrop"
          :style {:display "none"}
@@ -129,7 +138,7 @@
          :onclick "if(event.target===this){window.DaoCommerceAuth?.closeModal();}"}
    [:div {:class "modal-card"}
     [:div {:class "modal-header"}
-     [:h2 {:id "login-modal-title"} "Sign in to dao.commerce"]
+     [:h2 {:id "login-modal-title"} (str "Sign in to " (esc store-name))]
      [:button {:type "button"
                :class "modal-close"
                :aria-label "Close login dialog"
@@ -151,9 +160,10 @@
       " Pera Wallet Connect"]]]])
 
 (defn- page-shell
-  [{:keys [title token base-path network merchant-wallet google-client-id facebook-app-id
+  [{:keys [title app-name token base-path network merchant-wallet google-client-id facebook-app-id
            pera-sdk-url algosdk-url initial-hiccup]}]
-  (let [sub-url (str base-path "/s/" token)]
+  (let [sub-url (str base-path "/s/" token)
+        sname (or app-name "Flourish")]
     (str "<!doctype html>"
          (render-hiccup
            [:html {:lang "en"}
@@ -178,7 +188,7 @@
                     :data-idle-timeout-ms client-program/default-idle-timeout-ms
                     :data-base-path (esc base-path)}]
              initial-hiccup
-             (login-modal-hiccup)]]))))
+             (login-modal-hiccup sname)]]))))
 
 ;; ---------------------------------------------------------------------------
 ;; Customer & Reactive Admin Storefront Projection (/)
@@ -223,11 +233,12 @@
 
 (defn- shop-header-hiccup
   [config token {:keys [page wallet auth]} cart-count]
-  (let [role (user-role-config config wallet auth)
+  (let [sname (app-name config)
+        role (user-role-config config wallet auth)
         logged-in? (not= :guest role)
         role-label (case role :admin "Admin" :customer "Customer" nil)]
     [[:div {:class "ribbon"}
-      [:strong "dao.commerce Online Bakery"]
+      [:strong (str (esc sname) " Online Bakery")]
       " · Stone-milled heritage grains, baked fresh for misty "
       [:strong "Da Lat, VN"]
       " · Pay with "
@@ -236,9 +247,9 @@
       [:div {:class "header-inner"}
        [:button (merge {:type "button" :class "brand"}
                        (post-action-attrs "" token "nav" "catalog"))
-        (logo-img "brand-logo" "dao.commerce Baked by Generations")
+        (logo-img "brand-logo" (str sname " Baked by Generations"))
         [:div
-         [:div {:class "brand-title"} "dao.commerce"]
+         [:div {:class "brand-title"} (esc sname)]
          [:div {:class "brand-sub"} "Baked by Generations · Da Lat, VN"]]]
        (into [:nav {:class "nav-links" :aria-label "Store navigation"}
               [:button (merge {:type "button"
@@ -329,9 +340,10 @@
     nil))
 
 (defn- catalog-page-hiccup
-  [mat snap token {:keys [category search]}]
+  [config mat snap token {:keys [category search]}]
   (let [cats (:categories snap)
-        tok (esc token)]
+        tok (esc token)
+        sname (app-name config)]
     [[:section {:class "hero"}
       [:div
        [:span {:class "hero-eyebrow"} "Online-Only Artisan Bakery &amp; Highland Pantry"]
@@ -342,7 +354,7 @@
         [:span "&#127794; Fresh Da Lat Cold-Chain Delivery"]
         [:span "&#9889; Google, Facebook &amp; Pera Wallet"]]]
       [:div {:class "hero-logo-card"}
-       (logo-img "" "dao.commerce — Baked by Generations")]]
+       (logo-img "" (str sname " — Baked by Generations"))]]
      [:div {:class "catalog-toolbar"}
       (into [:div {:class "category-pills"}
              [:button (merge {:type "button"
@@ -645,12 +657,12 @@
                     (if (:available? p) "Visible" "Hidden")]]])))]]]))
 
 (defn- admin-add-product-panel-hiccup
-  [base-path token publish-act cancel-act cancel-arg]
+  [config base-path token publish-act cancel-act cancel-arg]
   [:div {:class "panel"}
    [:h2 "Add Product or Service"]
    [:p {:style {:color "var(--ink-soft)" :margin-top "-0.4rem" :margin-bottom "1.25rem"}}
     "New items transact directly into " [:strong "dao.space"] " + " [:strong "dao.jing"]
-    " and appear immediately on the dao.commerce storefront."]
+    (str " and appear immediately on the " (esc (app-name config)) " storefront.")]
    [:div {:class "form-grid"}
     [:div {:class "form-field"}
      [:label {:for "p-name"} "Name *"]
@@ -702,7 +714,7 @@
 
 (defn- catalog-view-context
   "Strictly pre-filtered storefront-safe context for the `catalog` `.chp` view."
-  [snap category search]
+  [config snap category search]
   (let [available (:available snap)
         q-low (str/lower-case (str/trim (str search)))
         shown (->> available
@@ -715,7 +727,8 @@
                                       (str/includes? (str/lower-case (str (:kind p))) q-low)))))
                    (mapv #(select-keys % [:slug :name :kind :category :unit :description
                                           :fulfillment :image :price-microalgo :price-vnd :stock])))]
-    {:categories (vec (:categories snap))
+    {:app-name (app-name config)
+     :categories (vec (:categories snap))
      :category (str (or category ""))
      :search (str (or search ""))
      :products shown}))
@@ -811,12 +824,12 @@
                    (:products snap))})
 
 (defn- render-catalog-page
-  [prepared-env chp-enabled? mat snap token model]
+  [config prepared-env chp-enabled? mat snap token model]
   (if chp-enabled?
-    (let [ctx (catalog-view-context snap (:category model) (:search model))
+    (let [ctx (catalog-view-context config snap (:category model) (:search model))
           res (chp/render-view prepared-env snap "catalog" token ctx)]
       {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
-    {:page-content (catalog-page-hiccup mat snap token model) :diagnostics []}))
+    {:page-content (catalog-page-hiccup config mat snap token model) :diagnostics []}))
 
 (defn shop-body-hiccup-detailed
   "Pure Hiccup projection of the storefront from the stream materializer + vm-out model.
@@ -826,6 +839,7 @@
   (let [mat (:catalog-view st)
         snap (catalog-view/snapshot mat)
         config (:config st)
+        sname (app-name config)
         prepared-env (when (:prepared-render-env st) @(:prepared-render-env st))
         chp-enabled? (true? (:chp-enabled? config))
         summary (cart-summary snap (:cart model))
@@ -853,35 +867,35 @@
                              res (chp/render-view prepared-env snap "orders" token ctx)]
                          {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
                        {:page-content [(orders-page-hiccup config snap token model)] :diagnostics []})
-                     (render-catalog-page prepared-env chp-enabled? mat snap token model))
+                     (render-catalog-page config prepared-env chp-enabled? mat snap token model))
           "order" (if (not= role :guest)
                     (if chp-enabled?
                       (let [ctx (order-detail-view-context config snap (:wallet model) (:auth model) (:selected model))
                             res (chp/render-view prepared-env snap "order-detail" token ctx)]
                         {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
                       {:page-content [(order-detail-page-hiccup config snap token model)] :diagnostics []})
-                    (render-catalog-page prepared-env chp-enabled? mat snap token model))
+                    (render-catalog-page config prepared-env chp-enabled? mat snap token model))
           "admin-orders" (if (= role :admin)
                            (if chp-enabled?
                              (let [ctx (admin-orders-view-context snap "" false)
                                    res (chp/render-view prepared-env snap "admin-orders" token ctx)]
                                {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
                              {:page-content [(admin-orders-panel-hiccup snap "" token "" "admin-update-order-status")] :diagnostics []})
-                           (render-catalog-page prepared-env chp-enabled? mat snap token model))
+                           (render-catalog-page config prepared-env chp-enabled? mat snap token model))
           "admin-products" (if (= role :admin)
                              (if chp-enabled?
                                (let [ctx (admin-products-view-context snap)
                                      res (chp/render-view prepared-env snap "admin-products" token ctx)]
                                  {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
                                {:page-content [(admin-products-panel-hiccup snap "" token "nav" "admin-add-product" "admin-add-stock" "admin-toggle-product")] :diagnostics []})
-                             (render-catalog-page prepared-env chp-enabled? mat snap token model))
+                             (render-catalog-page config prepared-env chp-enabled? mat snap token model))
           "admin-add-product" (if (= role :admin)
                                 (if chp-enabled?
-                                  (let [res (chp/render-view prepared-env snap "admin-add-product" token {})]
+                                  (let [res (chp/render-view prepared-env snap "admin-add-product" token {:app-name sname})]
                                     {:page-content [(:hiccup res)] :diagnostics (:diagnostics res)})
-                                  {:page-content [(admin-add-product-panel-hiccup "" token "admin-add-product" "nav" "admin-products")] :diagnostics []})
-                                (render-catalog-page prepared-env chp-enabled? mat snap token model))
-          (render-catalog-page prepared-env chp-enabled? mat snap token model))]
+                                  {:page-content [(admin-add-product-panel-hiccup config "" token "admin-add-product" "nav" "admin-products")] :diagnostics []})
+                                (render-catalog-page config prepared-env chp-enabled? mat snap token model))
+          (render-catalog-page config prepared-env chp-enabled? mat snap token model))]
     {:hiccup
      (into [:div {:id "dao-commerce-app"
                   :data-token (esc token)
@@ -899,8 +913,8 @@
                       page-content))
               [:footer {:class "site-footer"}
                [:div {:class "footer-inner"}
-                [:div [:strong "dao.commerce — Baked by Generations"] " &middot; Online Bakery delivering to Da Lat, Lam Dong, VN"]
-                [:div "Powered by " [:strong "dao.star"] " &middot; " [:strong "dao.space"] " &middot; " [:strong "yin.vm"]]]]]))
+                [:div [:strong (str (esc sname) " — Baked by Generations")] " &middot; Online Bakery delivering to Da Lat, Lam Dong, VN"]
+                [:div "Powered by " [:a {:href "https://datom.world" :target "_blank" :rel "noopener noreferrer"} [:strong "Datom.world"]]]]]]))
      :diagnostics diagnostics}))
 
 (defn shop-body-hiccup
@@ -910,10 +924,13 @@
 
 (defn shop-begin
   [st token]
-  (let [{:keys [network merchant-wallet google-client-id facebook-app-id
-                pera-sdk-url algosdk-url]} (:config st)]
+  (let [config (:config st)
+        sname (app-name config)
+        {:keys [network merchant-wallet google-client-id facebook-app-id
+                pera-sdk-url algosdk-url]} config]
     (page-shell
-      {:title "dao.commerce — Baked by Generations | Da Lat Online Bakery"
+      {:title (str sname " — Baked by Generations | Da Lat Online Bakery")
+       :app-name sname
        :token token
        :base-path ""
        :network network
@@ -948,46 +965,48 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- admin-header-hiccup
-  [token {:keys [tab wallet]}]
-  [[:div {:class "ribbon"}
-    [:strong "dao.commerce Merchant Backend"]
-    " · Orders &amp; Catalog Management · Pera Wallet Authentication"]
-   [:header {:class "site-header"}
-    [:div {:class "header-inner"}
-     [:div {:class "brand"}
-      (logo-img "brand-logo" "dao.commerce Merchant")
-      [:div
-       [:div {:class "brand-title"} "dao.commerce Studio"]
-       [:div {:class "brand-sub"} "Merchant Backend &amp; Catalog"]]]
-     [:nav {:class "nav-links"}
-      [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "orders") " active"))}
-                      (post-action-attrs "/admin" token "tab" "orders"))
-       "Orders"]
-      [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "products") " active"))}
-                      (post-action-attrs "/admin" token "tab" "products"))
-       "Products &amp; Services"]
-      [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "add-product") " active"))}
-                      (post-action-attrs "/admin" token "tab" "add-product"))
-       "+ Add Offering"]
-      [:a {:class "nav-btn" :href "/"} "&larr; Storefront"]]
-     (into [:div {:class "wallet-bar"}]
-           (if (streams/valid-algo-address? wallet)
-             [[:span {:class "wallet-pill" :title (esc wallet)}
-               (str "&#9679; " (esc (streams/short-wallet wallet)))]
-              [:button {:type "button"
-                        :class "btn btn-outline btn-sm"
-                        :onclick "window.DaoCommerceAuth?.logout()"}
-               "Logout"]]
-             [[:button {:type "button"
-                        :class "btn btn-pine"
-                        :onclick "window.DaoCommerceAuth?.openModal()"}
-               "Login"]]))]]])
+  [config token {:keys [tab wallet]}]
+  (let [sname (app-name config)]
+    [[:div {:class "ribbon"}
+      [:strong (str (esc sname) " Merchant Backend")]
+      " · Orders &amp; Catalog Management · Pera Wallet Authentication"]
+     [:header {:class "site-header"}
+      [:div {:class "header-inner"}
+       [:div {:class "brand"}
+        (logo-img "brand-logo" (str sname " Merchant"))
+        [:div
+         [:div {:class "brand-title"} (str (esc sname) " Studio")]
+         [:div {:class "brand-sub"} "Merchant Backend &amp; Catalog"]]]
+       [:nav {:class "nav-links"}
+        [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "orders") " active"))}
+                        (post-action-attrs "/admin" token "tab" "orders"))
+         "Orders"]
+        [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "products") " active"))}
+                        (post-action-attrs "/admin" token "tab" "products"))
+         "Products &amp; Services"]
+        [:button (merge {:type "button" :class (str "nav-btn" (when (= tab "add-product") " active"))}
+                        (post-action-attrs "/admin" token "tab" "add-product"))
+         "+ Add Offering"]
+        [:a {:class "nav-btn" :href "/"} "&larr; Storefront"]]
+       (into [:div {:class "wallet-bar"}]
+             (if (streams/valid-algo-address? wallet)
+               [[:span {:class "wallet-pill" :title (esc wallet)}
+                 (str "&#9679; " (esc (streams/short-wallet wallet)))]
+                [:button {:type "button"
+                          :class "btn btn-outline btn-sm"
+                          :onclick "window.DaoCommerceAuth?.logout()"}
+                 "Logout"]]
+               [[:button {:type "button"
+                          :class "btn btn-pine"
+                          :onclick "window.DaoCommerceAuth?.openModal()"}
+                 "Login"]]))]]]))
 
 (defn admin-body-hiccup
   "Pure Hiccup projection of the merchant backend from the stream materializer + vm-out model."
   [st token model]
   (let [snap (catalog-view/snapshot (:catalog-view st))
         config (:config st)
+        sname (app-name config)
         prepared-env (when (:prepared-render-env st) @(:prepared-render-env st))
         chp-enabled? (true? (:chp-enabled? config))
         wallet (:wallet model)
@@ -1009,7 +1028,7 @@
                "Wallet " [:span {:class "mono"} (esc (streams/short-wallet wallet))]
                " is not in DAO_COMMERCE_ADMIN_WALLETS."]
               [:p "Sign in with your authorized " [:strong "Algorand Pera Wallet"]
-               " to view customer orders and publish products or services to the dao.commerce storefront."])
+               (str " to view customer orders and publish products or services to the " (esc sname) " storefront.")])
             [:button {:type "button"
                       :class "btn btn-pine"
                       :onclick "window.DaoCommerceAuth?.openModal()"}
@@ -1041,9 +1060,9 @@
                        (admin-products-panel-hiccup snap "/admin" token "tab" "add-product" "add-stock" "toggle-product"))
                      "add-product"
                      (if chp-enabled?
-                       (:hiccup (chp/render-view prepared-env snap "admin-add-product" token {}
+                       (:hiccup (chp/render-view prepared-env snap "admin-add-product" token {:app-name sname}
                                                  standalone-admin-render-opts))
-                       (admin-add-product-panel-hiccup "/admin" token "add-product" "tab" "products"))
+                       (admin-add-product-panel-hiccup config "/admin" token "add-product" "tab" "products"))
                      (if chp-enabled?
                        (:hiccup (chp/render-view prepared-env snap "admin-orders" token
                                                  (admin-orders-view-context snap (:status-filter model) true)
@@ -1055,7 +1074,7 @@
                  :data-verified-wallet (esc (or (:wallet model) ""))
                  :data-signals "{act:'',arg:'',status:'',pName:'',pKind:'bread',pCategory:'Artisan Breads',pAlgo:'',pVnd:'',pUnit:'750g loaf',pStock:'10',pDesc:'',pIngredients:'',pImage:'/images/dao-commerce.jpg',pFulfillment:'Da Lat Bake -> Local Cold-Chain'}"}]
           (concat
-            (admin-header-hiccup token model)
+            (admin-header-hiccup config token model)
             [(into [:main {:class "container"}]
                    (concat
                      (remove nil? [[:div {:id "pera-status" :class "notice" :style {:display "none"}}]
@@ -1064,10 +1083,13 @@
 
 (defn admin-begin
   [st token]
-  (let [{:keys [network merchant-wallet google-client-id facebook-app-id
-                pera-sdk-url algosdk-url]} (:config st)]
+  (let [config (:config st)
+        sname (app-name config)
+        {:keys [network merchant-wallet google-client-id facebook-app-id
+                pera-sdk-url algosdk-url]} config]
     (page-shell
-      {:title "dao.commerce Studio — Merchant Backend"
+      {:title (str sname " Studio — Merchant Backend")
+       :app-name sname
        :token token
        :base-path "/admin"
        :network network

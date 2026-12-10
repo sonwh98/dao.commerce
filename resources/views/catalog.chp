@@ -10,7 +10,7 @@
     [:span "⚡ Google, Facebook & Pera Wallet"]]]
   [:div {:class "hero-logo-card"}
    [:img {:src "/images/dao-commerce.jpg"
-          :alt "dao.commerce — Baked by Generations"}]]]
+          :alt [:chp/call :str [:chp/get :app-name] " — Baked by Generations"]}]]]
  [:div {:class "catalog-toolbar"}
   [:div {:class "category-pills"}
    [:chp/action {:act :category
