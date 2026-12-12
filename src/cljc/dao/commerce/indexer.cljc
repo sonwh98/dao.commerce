@@ -47,7 +47,6 @@
                    (:dao.stream/handle (memory-log/create! {:dao.stream/type :dao.stream/memory-log})))
         idx-sess (index/session {:mode :resolved
                                  :schema {}
-                                 :intake intake
                                  :branching-factor 32})
         jing-obs (jing/observer-state [{:stream intake
                                         :cursor (oldest-cursor intake)}])]
@@ -55,6 +54,7 @@
      :streams streams
      :local-store local-store
      :jing-store jing-store
+     :jing-intake intake
      :recovery recovery
      :dht-node (atom dht-node)
      :state (atom {:index-session idx-sess
@@ -81,44 +81,67 @@
         (recur (:state res) (:address res))
         {:observer (:state res) :last-address last-addr}))))
 
+(defn- append-publication!
+  "Resume at the first unaccepted payload on the replay indexer's intake."
+  [intake state]
+  (let [{:keys [payloads next]} (:pending-publication @state)]
+    (loop [i next]
+      (if (= i (count payloads))
+        true
+        (let [result (stream/append! intake (nth payloads i))]
+          (case (when (stream/valid-outcome? :append! result)
+                  (:dao.stream/outcome result))
+            :dao.stream/ok (do
+                             (swap! state assoc-in [:pending-publication :next] (inc i))
+                             (recur (inc i)))
+            :dao.stream/full false
+            (throw (ex-info "replay publication intake refused"
+                            {:result result :next i}))))))))
+
+
 (defn step!
-  "Explicitly advance the indexer's cursors over `catalog`, `inventory`, `orders`,
-   `baskets`, and `views` streams, fold new transactions into `dao.space.index`,
-   publish to `jing-intake`, materialize into `dao.jing`, atomically update durable
-   `HEAD`, and step `dao.space.dht`."
+  "Fold newly observed transactions, deliver the publication to jing-intake,
+   and advance the published manifest after materialization. A full intake
+   retains the unaccepted suffix for the next step."
   [indexer now-ms]
-  (let [{:keys [streams local-store jing-store state dht-node]} indexer
-        {:keys [index-session jing-observer cursors]} @state
-        c-drain (drain-stream (:catalog streams) (:catalog cursors))
-        i-drain (drain-stream (:inventory streams) (:inventory cursors))
-        o-drain (drain-stream (:orders streams) (:orders cursors))
-        b-drain (drain-stream (:baskets streams) (:baskets cursors))
-        v-drain (if (:views streams)
-                  (drain-stream (:views streams) (:views cursors))
-                  {:cursor nil :values []})
-        all-batches (sort-by #(get-in % [:dao.space/transaction :t] 0)
-                             (concat (:values c-drain) (:values i-drain) (:values o-drain)
-                                     (:values b-drain) (:values v-drain)))]
-    (when (seq all-batches)
-      (let [folded (reduce index/fold-batch index-session all-batches)
-            pub (index/publish! folded)
-            published-sess (:state pub)
-            manifest (get-in published-sess [:publish :manifest])
-            manifest-addr (when manifest (jing/segment-key manifest))
-            {:keys [observer]} (drain-jing-observer! jing-store jing-observer)]
-        (when (and manifest-addr (:head-fn local-store))
-          ((:head-fn local-store) manifest-addr))
-        (swap! state assoc
-               :index-session published-sess
-               :jing-observer observer
-               :manifest-address manifest-addr
-               :cursors {:catalog (:cursor c-drain)
-                         :inventory (:cursor i-drain)
-                         :orders (:cursor o-drain)
-                         :baskets (:cursor b-drain)
-                         :views (:cursor v-drain)})
-        (when (and manifest-addr @dht-node)
-          (reset! dht-node (space-dht/announce! @dht-node manifest-addr)))))
+  (let [{:keys [streams local-store jing-store jing-intake state dht-node]} indexer]
+    (when-not (:pending-publication @state)
+      (let [{:keys [index-session cursors]} @state
+            domains (cond-> [:catalog :inventory :orders :baskets]
+                      (:views streams) (conj :views))
+            drained (mapv (fn [domain]
+                            (drain-stream (get streams domain) (get cursors domain)))
+                          domains)
+            all-batches (sort-by #(get-in % [:dao.space/transaction :t] 0)
+                                 (mapcat :values drained))]
+        (when (seq all-batches)
+          (let [publication (index/publish
+                              (reduce index/fold-batch index-session all-batches))]
+            (when-not (= :ok (:status publication))
+              (throw (ex-info "replay index publication refused"
+                              (select-keys publication [:status :reason :oversize]))))
+            (swap! state assoc :pending-publication
+                   (assoc publication
+                          :next 0
+                          :cursors (into cursors (map vector domains (map :cursor drained)))))))))
+    (when-let [{:keys [manifest-address cursors] published-session :state}
+               (:pending-publication @state)]
+      (let [accepted? (append-publication! jing-intake state)
+            {:keys [observer]} (drain-jing-observer! jing-store (:jing-observer @state))]
+        (swap! state assoc :jing-observer observer)
+        (when accepted?
+          (index/read-manifest jing-store manifest-address)
+          (when-let [head! (:head-fn local-store)]
+            (head! manifest-address))
+          (swap! state
+                 (fn [s]
+                   (-> s
+                       (assoc :index-session published-session
+                              :manifest-address manifest-address
+                              :cursors cursors)
+                       (dissoc :pending-publication))))
+          (when-let [node @dht-node]
+            (reset! dht-node (space-dht/announce! node manifest-address))))))
     (when-let [node @dht-node]
       (let [[node' _events] (space-dht/step node now-ms)]
         (reset! dht-node node')))

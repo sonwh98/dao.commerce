@@ -19,6 +19,7 @@
             [dao.stream.flow :as flow]
             [dao.stream.http :as http]
             [dao.stream.literal :as literal]
+            [dao.stream.memory-log :as memory-log]
             [dao.stream.ringbuffer :as ring]
             [yin.vm :as vm]))
 
@@ -111,10 +112,32 @@
             (is (= "baking" (:status (store/get-order st oid))))))
 
         (testing "deterministic replay: fresh peer interpreters replaying the same streams reach the exact same BLAKE3 manifest and HTML"
-          (let [replayed-idx (indexer/create-indexer (:streams st) {:mode :mem})
+          (let [log (:dao.stream/handle (memory-log/create!
+                                          {:dao.stream/type :dao.stream/memory-log}))
+                accepted (atom [])
+                paused? (atom true)
+                intake (reify
+                         stream/IDaoStreamReader
+                         (cursor [_ anchor] (stream/cursor log anchor))
+                         (next [_ cursor] (stream/next log cursor))
+                         stream/IDaoStreamWriter
+                         (append! [_ payload]
+                           (if (and @paused? (seq @accepted))
+                             {:dao.stream/outcome :dao.stream/full}
+                             (do
+                               (swap! accepted conj payload)
+                               (stream/append! log payload)))))
+                replayed-idx (indexer/create-indexer (assoc (:streams st) :jing-intake intake)
+                                                     {:mode :mem})
                 replayed-mat (catalog-view/create-materializer (:streams st))]
             (try
               (indexer/step! replayed-idx 1)
+              (is (= 1 (count @accepted)))
+              (is (nil? (indexer/manifest-address replayed-idx)))
+              (reset! paused? false)
+              (indexer/step! replayed-idx 2)
+              (is (= 1 (count (filter #{(first @accepted)} @accepted)))
+                  "replay resumes after the accepted prefix")
               (catalog-view/step! replayed-mat)
               (is (= (store/manifest-address st) (indexer/manifest-address replayed-idx)))
               (is (= (catalog-view/render-catalog-grid (:catalog-view st) "tok" "" "")

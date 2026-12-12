@@ -193,49 +193,28 @@
         {:dao.stream.flow/state {:algebra next-algebra :version next-version}
          :dao.stream.flow/emit [snapshot]}))))
 
-(defn- collector-writer
-  "Minimal `IDaoStreamWriter` that collects `dao.space.index/publish!` payloads
-   into an atom so `dao.stream.flow` owns all appends onto `:commerce/jing-intake`."
-  [sink]
-  (reify
-    stream/IDaoStreamDescriptor
-    (descriptor [_]
-      {:dao.stream/outcome :dao.stream/ok
-       :dao.stream/identity "commerce-index-collector"
-       :dao.stream/descriptor {:dao.stream/type :dao.stream/memory-log
-                               :dao.stream/identity "commerce-index-collector"}})
-    stream/IDaoStreamWriter
-    (append! [_ value]
-      (swap! sink conj value)
-      {:dao.stream/outcome :dao.stream/ok})))
-
 (defn- make-space-indexer-fn
   "Factory returning the `:commerce/space-indexer` reducer bound to `index-state-atom`."
   [index-state-atom]
   (fn []
-    (let [sink (atom [])
-          collector (collector-writer sink)
-          init-sess (index/session {:mode :resolved
+    (let [init-sess (index/session {:mode :resolved
                                     :schema {}
-                                    :intake collector
                                     :branching-factor 32})]
       (swap! index-state-atom assoc :index-session init-sess)
       (fn [sess {:keys [batch]}]
-        (let [s (or sess init-sess)]
-          (reset! sink [])
-          (let [folded (index/fold-batch s batch)
-                pub (index/publish! folded)
-                published-sess (:state pub)
-                emitted-blobs @sink
-                manifest (get-in published-sess [:publish :manifest])
-                manifest-addr (when manifest (jing/segment-key manifest))
-                t (get-in batch [:dao.space/transaction :t] 0)]
-            (swap! index-state-atom assoc :index-session published-sess)
-            {:dao.stream.flow/state published-sess
-             :dao.stream.flow/emit
-             (cond-> {:intake emitted-blobs}
-               manifest-addr
-               (assoc :candidates [{:manifest-address manifest-addr :max-t t}]))}))))))
+        (let [s (or sess init-sess)
+              folded (index/fold-batch s batch)
+              pub (index/publish folded)
+              published-sess (:state pub)
+              t (get-in batch [:dao.space/transaction :t] 0)]
+          (swap! index-state-atom assoc :index-session published-sess)
+          {:dao.stream.flow/state published-sess
+           :dao.stream.flow/emit
+           (if (= :ok (:status pub))
+             (cond-> {:intake (:payloads pub)}
+               (:manifest-address pub)
+               (assoc :candidates [{:manifest-address (:manifest-address pub) :max-t t}]))
+             {:intake []})})))))
 
 (defn- try-verify-candidates!
   "Verify pending candidates in FIFO order against `jing-store` via
